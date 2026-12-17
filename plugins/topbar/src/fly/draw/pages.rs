@@ -1099,6 +1099,19 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             }
         }
     }
+
+    // while Start is resized: its size and the columns it gives, in the middle
+    if badge_shown() {
+        let t = badge_text();
+        SelectObject(dc, f_semi);
+        let (tw, _) = text_size(dc, f_semi, &t);
+        let (cx, cy) = (sc(w) / 2, sc(h) / 2);
+        let b = RECT { left: cx - tw / 2 - sc(16), top: cy - sc(18), right: cx + tw / 2 + sc(16), bottom: cy + sc(18) };
+        fill_alpha(dc, RECT { left: b.left - sc(2), top: b.top + sc(3), right: b.right + sc(2), bottom: b.bottom + sc(6) }, 0x5500_0000, sc(18));
+        surface(dc, b, mix(card, pal().accent, 0.18), sc(18));
+        text(dc, &t, b, pal().text, DT_CENTER);
+        SelectObject(dc, f_txt);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

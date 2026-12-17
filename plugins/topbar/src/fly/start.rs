@@ -68,23 +68,14 @@ pub(super) fn list_y() -> i32 {
 /// scale) the panel began above the top of the screen and the search field was gone (#474). Never under three rows.
 pub(super) fn start_h() -> i32 {
     let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
-    let want = match crate::opt(crate::Opt::StartHeight) {
-        1 => 820,
-        2 => room,
-        _ => 640,
-    };
+    let want = START_LIVE.get().map_or_else(|| height_of(crate::opt(crate::Opt::StartHeight), room), |s| s.1);
     room.min(want).max(list_y() + LIST_H * 3 + START_FOOT)
 }
 
 /// Start's width in logical px: the bar's "Width" choice, never wider than the screen (a portrait one is 1080 px).
 pub(super) fn start_w() -> i32 {
     let screen = (unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32 / SCALE.get()) as i32 - 16;
-    let want = match crate::opt(crate::Opt::StartWidth) {
-        1 => 720,
-        2 => 900,
-        3 => 1200,
-        _ => 560,
-    };
+    let want = START_LIVE.get().map_or_else(|| width_of(crate::opt(crate::Opt::StartWidth)), |s| s.0);
     want.min(screen).max(400)
 }
 
@@ -372,7 +363,7 @@ pub(super) fn sec_glide(path: &str, x: i32, y: i32, now: u64) -> (i32, i32) {
     let moved = SEC_SEEN.with_borrow_mut(|m| m.insert(key.clone(), (x, y)).filter(|&old| old != (x, y)));
     let folding = FOLD.with_borrow(|m| !m.is_empty());
     if let Some((ox, oy)) = moved {
-        if animations_on() && !folding {
+        if animations_on() && !folding && !resizing() {
             let (cx, cy) = tile_glide_current(&key, now); // from where it is drawn right now
             TILE_GLIDE.with_borrow_mut(|m| m.insert(key.clone(), (sc(ox - x) as f32 + cx, sc(oy - y) as f32 + cy, now)));
         }

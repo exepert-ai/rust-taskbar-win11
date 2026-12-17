@@ -7,9 +7,11 @@ mod calendar;
 mod tiles;
 mod menus;
 mod draw;
+mod resize; // Start resized by its edges and Ctrl+arrows
 pub(crate) use appicons::*;
 pub(crate) use start::*;
 use radio::*;
+use resize::*;
 use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
@@ -165,7 +167,10 @@ const GRID_H: i32 = 82;
 
 /// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=12 is picked.
 fn grid_cols() -> usize {
-    cols_for(crate::opt(crate::Opt::StartCols))
+    match crate::opt(crate::Opt::StartCols) {
+        1 => auto_cols(start_w(), group_tiles(), auto_target(), sections_mode()), // Auto: as many as Start's width holds
+        v => cols_for(v),
+    }
 }
 
 fn cols_for(v: u32) -> usize {
@@ -769,6 +774,7 @@ pub(crate) fn move_over_pill(x: i32) {
     let x = x.min(unsafe { GetSystemMetrics(SM_CXSCREEN) } - sc(size(Kind::Start).0) - sc(8)).max(sc(8));
     let y = FIN.get().1;
     FIN.set((x, y));
+    START_ANCHOR.set(Anchor::Left); // its left edge on the pill's
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
@@ -797,6 +803,9 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     let y = if unsafe { GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 { y.max(mi.rcMonitor.top + sc(8)) } else { y };
     FIN.set((x, y));
+    if k == Kind::Start {
+        set_anchor(x, w, false, false); // centred on that bar
+    }
     FIN_TOP.set(top);
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
@@ -808,6 +817,7 @@ unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     if GetClientRect(hw, &mut r) == 0 || (r.right, r.bottom) == (w, h) { return; }
     let (x, y) = FIN.get();
     let y = if FIN_TOP.get() { y } else { y + r.bottom - h };
+    let x = if k == Kind::Start { anchored_x(x, w) } else { x }; // Start keeps its anchored side (resizing)
     FIN.set((x, y));
     let offset = ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32;
     SetWindowPos(hw, null_mut(), x, y + offset, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -913,6 +923,11 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         FIN_TOP.set(at_top());
+        if k == Kind::Start {
+            let left_bar = i18n::style::side() == i18n::style::Side::Left;
+            set_anchor(x, w, if vert() { left_bar } else { i18n::style::start_left() || i18n::style::align_left() }, vert() && !left_bar);
+            START_LIVE.set(None);
+        }
         T0.set(now_ms());
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         FH.set(hw);
@@ -1306,6 +1321,23 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 close();
             }
         }
+        WM_TIMER if wp == 7 => {
+            KillTimer(hw, 7); // the size badge after Ctrl+arrows goes
+            InvalidateRect(hw, null(), 0);
+        }
+        WM_SETCURSOR if k == Kind::Start && (lp & 0xFFFF) as u32 == HTCLIENT => {
+            if resize_cursor(hw) {
+                return 1;
+            }
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
+        WM_MOUSEMOVE if resizing() => drag(hw),
+        WM_LBUTTONUP if resizing() => finish(hw),
+        WM_LBUTTONDOWN if k == Kind::Start && start_edge(x, y).is_some() => {
+            if let Some(e) = start_edge(x, y) {
+                begin(hw, e);
+            }
+        }
         WM_TIMER if wp == 6 => {
             if GetAsyncKeyState(VK_LBUTTON as i32) >= 0 {
                 KillTimer(hw, 6);
@@ -1334,6 +1366,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_CAPTURECHANGED => {
+            if resizing() {
+                finish(hw); // the capture went elsewhere: keep the size reached
+            }
             if PIN_DRAG.take().is_some_and(|d| d.dirty) {
                 let layout = PIN_LAYOUT.lock().unwrap();
                 save_pins(&layout);
@@ -1527,6 +1562,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 InvalidateRect(hw, null(), 0);
             }
         }
+        // Ctrl+arrows resize Start, as in Windows 10
+        WM_KEYDOWN if k == Kind::Start && GetKeyState(VK_CONTROL as i32) < 0 && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) && GROUP_RENAME.with_borrow(|r| r.is_none()) && TILE_RENAME.with_borrow(|r| r.is_none()) => {
+            key_step(hw, wp as u16);
+        }
         WM_KEYDOWN if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
             if move_start_sel(size(Kind::Start).0, wp) {
                 InvalidateRect(hw, null(), 0);
@@ -1548,6 +1587,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 handle_group_rename_char(c);
             } else if k == Kind::Start && TILE_RENAME.with_borrow(|r| r.is_some()) {
                 handle_tile_rename_char(c);
+            } else if c == 27 && resizing() {
+                cancel(hw); // Esc puts Start back to the size it had
             } else if c == 27 && SEC_DRAG.get().is_some_and(|d| d.active) {
                 SEC_DRAG.set(None);
                 ReleaseCapture();

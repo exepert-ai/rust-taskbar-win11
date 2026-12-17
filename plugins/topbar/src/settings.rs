@@ -269,6 +269,14 @@ fn pct(v: impl std::fmt::Display) -> String {
     format!("{v} %")
 }
 
+/// Start's size choices, with the size the user dragged Start to (px, 100 and up) lit as one more while it is in use.
+fn with_custom(mut opts: Vec<(u32, String)>, cur: u32) -> Vec<(u32, String)> {
+    if cur >= 100 {
+        opts.push((cur, tf!("Свой · {} px", "Custom · {} px", cur)));
+    }
+    opts
+}
+
 /// The rows of section `s`, with what each one does.
 unsafe fn rows(s: usize) -> Vec<Row> {
     use i18n::style::{self as st, ALL, PALS, Side, Theme};
@@ -498,13 +506,13 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 head(t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始菜单", es: "Inicio", de: "Start", fr: "Démarrer")),
                 toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::StartStore) != 0, tb(|| flip(Opt::StartStore))),
                 choice(t!("Столбцы плиток", "Tile columns", ja: "タイルの列", pt: "Colunas de blocos", zh: "磁贴列数", es: "Columnas de mosaicos", de: "Kachelspalten", fr: "Colonnes de vignettes"),
-                    &[(4u32, "4".to_string()), (5, "5".to_string()), (0, "6".to_string()), (7, "7".to_string()), (8, "8".to_string()), (9, "9".to_string()), (10, "10".to_string()), (12, "12".to_string())],
+                    &[(1u32, t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动", es: "Automático", de: "Automatisch", fr: "Auto").to_string()), (4, "4".to_string()), (5, "5".to_string()), (0, "6".to_string()), (7, "7".to_string()), (8, "8".to_string()), (9, "9".to_string()), (10, "10".to_string()), (12, "12".to_string())],
                     crate::opt(Opt::StartCols), |v| crate::set_opt(Opt::StartCols, v)),
                 choice(t!("Ширина", "Width", ja: "幅", pt: "Largura", zh: "宽度", es: "Ancho", de: "Breite", fr: "Largeur"),
-                    &[(0u32, t!("Обычная", "Normal", ja: "標準").to_string()), (1, t!("Широкая", "Wide", ja: "広い").to_string()), (2, t!("Очень широкая", "Extra wide", ja: "とても広い").to_string()), (3, t!("Максимальная", "Widest", ja: "最大").to_string())],
+                    &with_custom(vec![(0u32, t!("Обычная", "Normal", ja: "標準").to_string()), (1, t!("Широкая", "Wide", ja: "広い").to_string()), (2, t!("Очень широкая", "Extra wide", ja: "とても広い").to_string()), (3, t!("Максимальная", "Widest", ja: "最大").to_string())], crate::opt(Opt::StartWidth)),
                     crate::opt(Opt::StartWidth), |v| crate::set_opt(Opt::StartWidth, v)),
                 choice(t!("Высота", "Height", ja: "高さ", pt: "Altura", zh: "高度", es: "Alto", de: "Höhe", fr: "Hauteur"),
-                    &[(0u32, t!("Обычная", "Normal", ja: "標準").to_string()), (1, t!("Высокая", "Tall", ja: "高い").to_string()), (2, t!("Во весь экран", "Full height", ja: "画面いっぱい").to_string())],
+                    &with_custom(vec![(0u32, t!("Обычная", "Normal", ja: "標準").to_string()), (1, t!("Высокая", "Tall", ja: "高い").to_string()), (2, t!("Во весь экран", "Full height", ja: "画面いっぱい").to_string())], crate::opt(Opt::StartHeight)),
                     crate::opt(Opt::StartHeight), |v| crate::set_opt(Opt::StartHeight, v)),
                 choice(t!("Группы закреплённых", "Pinned groups", ja: "ピン留めのグループ", pt: "Grupos fixados", zh: "固定分组", es: "Grupos anclados", de: "Angeheftete Gruppen", fr: "Groupes épinglés"),
                     &[(0u32, t!("Папки", "Folders", ja: "フォルダー").to_string()), (1, t!("Разделы с заголовком", "Sections with a heading", ja: "見出し付きのセクション").to_string())],
