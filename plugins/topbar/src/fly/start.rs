@@ -223,7 +223,7 @@ pub(super) fn set_tile_size(path: &str, size: TileSize) {
     } else {
         map.insert(path.to_lowercase(), size);
     }
-    let _ = std::fs::write(sizes_file(), serialize_sizes(map));
+    save_later(sizes_file(), serialize_sizes(map));
 }
 
 /// Height of a group's heading in the sections style, logical px.
@@ -318,17 +318,56 @@ fn set_collapsed(name: &str, on: bool) {
     }
     let mut v: Vec<&String> = set.iter().collect();
     v.sort();
-    let _ = std::fs::write(collapsed_file(), v.into_iter().map(|n| format!("{n}\n")).collect::<String>());
+    save_later(collapsed_file(), v.into_iter().map(|n| format!("{n}\n")).collect::<String>());
 }
 
 /// Start's animations: on unless switched off in the bar's settings or in Windows ("Animation effects").
 pub(super) fn animations_on() -> bool {
-    if crate::opt(crate::Opt::StartNoAnim) != 0 {
-        return false;
+    thread_local! {
+        // asked of Windows at most every half second (every tile asks, every frame)
+        static ANIM: Cell<(bool, u64)> = const { Cell::new((true, 0)) };
     }
-    let mut on: i32 = 1;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut _, 0) };
-    on != 0
+    let now = unsafe { now_ms() };
+    let (on, at) = ANIM.get();
+    if at != 0 && now.saturating_sub(at) < 500 {
+        return on;
+    }
+    let mut sys: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut sys as *mut i32 as *mut _, 0) };
+    let on = crate::opt(crate::Opt::StartNoAnim) == 0 && sys != 0;
+    ANIM.set((on, now));
+    on
+}
+
+/// Writes `text` to `path` off the UI thread a moment later (only the last of quick changes): a click never waits for
+/// the disk. Nothing is written while benchmarking.
+pub(super) fn save_later(path: PathBuf, text: String) {
+    use std::sync::{Condvar, OnceLock};
+    static Q: OnceLock<(Mutex<HashMap<PathBuf, String>>, Condvar)> = OnceLock::new();
+    if NO_SAVE.get() {
+        return;
+    }
+    let (lock, cv) = Q.get_or_init(|| {
+        std::thread::spawn(|| {
+            let (lock, cv) = Q.get().unwrap();
+            loop {
+                {
+                    let mut q = lock.lock().unwrap();
+                    while q.is_empty() {
+                        q = cv.wait(q).unwrap();
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let batch = std::mem::take(&mut *lock.lock().unwrap());
+                for (p, t) in batch {
+                    let _ = std::fs::write(p, t);
+                }
+            }
+        });
+        (Mutex::new(HashMap::new()), Condvar::new())
+    });
+    lock.lock().unwrap().insert(path, text);
+    cv.notify_one();
 }
 
 /// How open a group is right now: 1 open, 0 folded, eased in between while it moves (and asks for another frame).
@@ -343,7 +382,7 @@ pub(super) fn fold_open(name: &str) -> f32 {
                 target
             } else {
                 BUSY.set(true);
-                from + (to - from) * ease(t)
+                from + (to - from) * ease_out(t)
             }
         }
         None => target,
@@ -386,7 +425,7 @@ pub(super) fn sec_rise(k: usize, now: u64) -> i32 {
     if t < 1.0 {
         BUSY.set(true);
     }
-    (sc(8) as f32 * (1.0 - ease(t))).round() as i32
+    (sc(8) as f32 * (1.0 - ease_out(t))).round() as i32
 }
 
 /// Folds or unfolds a group (a click on its heading), gliding unless animations are off.
@@ -1567,7 +1606,7 @@ fn tile_glide_current(key: &str, now: u64) -> (f32, f32) {
         if elapsed >= TILE_GLIDE_MS {
             return (0.0, 0.0);
         }
-        let rem = 1.0 - ease(elapsed / TILE_GLIDE_MS);
+        let rem = 1.0 - ease_out(elapsed / TILE_GLIDE_MS);
         (dx * rem, dy * rem)
     })
 }
@@ -1580,7 +1619,7 @@ pub(super) fn tile_glide_offset(key: &str, now: u64) -> (i32, i32) {
             m.remove(key);
             return ((0, 0), false);
         }
-        let rem = 1.0 - ease(elapsed / TILE_GLIDE_MS);
+        let rem = 1.0 - ease_out(elapsed / TILE_GLIDE_MS);
         (((dx * rem).round() as i32, (dy * rem).round() as i32), true)
     });
     if active {

@@ -11,7 +11,11 @@ pub(super) unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
     if light {
         fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
     }
-    fill(dc, rc, if light { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }, rad);
+    let edge = if light { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) };
+    if !style().square() && fast_surface(dc, rc, edge, base, rad.min(rc.right - rc.left).min(rc.bottom - rc.top)) {
+        return; // the edge and the base in one pass
+    }
+    fill(dc, rc, edge, rad);
     fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, base, rad - 2);
 }
 
@@ -82,29 +86,91 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let mut cr: RECT = zeroed();
     GetClientRect(hw, &mut cr);
     render(wdc, cr, k);
+    KillTimer(hw, 2);
     if BUSY.get() {
-        SetTimer(hw, 2, 16, None); // next animation frame
-    } else {
-        KillTimer(hw, 2);
+        PAINT_NEXT.set(true); // something still moves: drawn again at the next refresh of the screen
+        request_frame(hw);
     }
     EndPaint(hw, &ps);
+}
+
+thread_local! {
+    // the frame drawn off screen, kept while its size holds: (dc, bitmap, its old bitmap, width, height)
+    static BACK: Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)> = const { Cell::new((null_mut(), null_mut(), null_mut(), 0, 0)) };
+    // the flyouts' fonts, kept while the scale and the faces hold
+    #[allow(clippy::type_complexity)]
+    static FONTS: RefCell<Option<((u32, Vec<u16>, Vec<u16>), [HFONT; 10])>> = const { RefCell::new(None) };
+}
+
+/// The back buffer for a frame `w` × `h` like `wdc`: the one from the last frame when the size is the same.
+unsafe fn back(wdc: HDC, w: i32, h: i32) -> HDC {
+    let (dc, _, _, bw, bh) = BACK.get();
+    if !dc.is_null() && (bw, bh) == (w, h) {
+        return dc;
+    }
+    free_back();
+    // a 32-bit DIB section: icons and corners are blended straight into its pixels (see paint.rs `blend`)
+    let (bmp, bits) = dib(w, h);
+    let dc = CreateCompatibleDC(wdc);
+    let old = SelectObject(dc, bmp);
+    set_direct(dc, bits, w, h);
+    BACK.set((dc, bmp, old, w, h));
+    dc
+}
+
+/// Lets the back buffer go (the flyout closed: a big Start's is several MB).
+pub(super) fn free_back() {
+    let (dc, bmp, old, _, _) = BACK.replace((null_mut(), null_mut(), null_mut(), 0, 0));
+    if !dc.is_null() {
+        set_direct(null_mut(), null_mut(), 0, 0);
+        unsafe {
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
+}
+
+/// The ten fonts of the flyouts in this scale and these faces, made once.
+unsafe fn fonts() -> [HFONT; 10] {
+    let key = (SCALE.get().to_bits(), wide(ui_face()), wide(winrust_common::style::icon_face()));
+    FONTS.with_borrow_mut(|cache| {
+        if let Some((k, f)) = cache.as_ref() {
+            if *k == key {
+                return *f;
+            }
+            for x in f {
+                DeleteObject(*x);
+            }
+        }
+        forget_fits(); // the labels were measured in the old fonts
+        let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+        let (face, gface) = (&key.1, &key.2);
+        let f = [font(face, 13, 400), font(face, 12, 400), font(gface, 16, 400), font(face, 15, 600), font(face, 34, 600), font(face, 13, 600), font(face, 18, 700), font(gface, 11, 400), font(face, 12, 600), font(face, 11, 400)];
+        *cache = Some((key, f));
+        f
+    })
 }
 
 /// One frame of flyout `k`, drawn off screen and copied to `wdc` (the window's, or the benchmark's bitmap).
 pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
     BUSY.set(false);
     lap("idle");
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
-    let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
+    let dc = back(wdc, cr.right, cr.bottom);
+    // the corners outside the rounded panel start from nothing again (they keep the last frame otherwise)
+    let c = sc(16);
+    for (x, y) in [(0, 0), (cr.right - c, 0), (0, cr.bottom - c), (cr.right - c, cr.bottom - c)] {
+        fill(dc, RECT { left: x, top: y, right: x + c, bottom: y + c }, 0, 0);
+    }
+    let rim = if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) };
+    if style().square() || !fast_surface(dc, cr, rim, pal().bg, sc(16)) {
+        fill(dc, cr, rim, sc(16));
+        fill(dc, inset(cr, 1), pal().bg, sc(16));
+    }
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     lap("background");
     SetBkMode(dc, TRANSPARENT as i32);
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    let (f_semi, f_head, f_gs, f_label, f_tiny) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600), font(&face, 11, 400));
+    let [f_txt, f_small, f_glyph, f_title, _f_big, f_semi, _f_head, f_gs, f_label, f_tiny] = fonts();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
     lap("setup");
@@ -117,15 +183,10 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_gs),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
+    FRAME_LAYOUT.set(None); // only for this frame's own hit rectangles
     lap("overlays");
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     lap("blit");
     SelectObject(dc, of);
-    for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label] {
-        DeleteObject(f);
-    }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
     lap("teardown");
 }

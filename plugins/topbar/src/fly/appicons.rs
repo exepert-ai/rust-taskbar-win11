@@ -64,6 +64,7 @@ pub(super) fn enqueue_missing_icons() {
 
 /// Clears cached Start icons (e.g. when the user changes icon size) so they reload at the new size.
 pub unsafe fn clear_icons() {
+    forget_sprites(None);
     ICONS.with_borrow_mut(|m| {
         for (_, ic) in m.drain() {
             if !ic.is_null() {
@@ -89,6 +90,7 @@ pub(super) unsafe fn drain_ready_icons() -> bool {
     };
     ICONS.with_borrow_mut(|m| {
         if m.len() + ready.len() > ICON_CACHE_CAP {
+            forget_sprites(None);
             for (_, ic) in m.drain() {
                 if !ic.is_null() {
                     DestroyIcon(ic);
@@ -102,6 +104,7 @@ pub(super) unsafe fn drain_ready_icons() -> bool {
             }
             if let Some(old) = m.insert(path, ic) {
                 if !old.is_null() && old != ic {
+                    forget_sprites(Some(old));
                     DestroyIcon(old);
                 }
             }

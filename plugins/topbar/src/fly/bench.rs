@@ -124,9 +124,25 @@ pub fn bench(what: &str, frames: usize, report: &str) {
     }
 }
 
-/// How often the frame clock ticks on this PC (filled in with the clock itself).
+/// How often the frame clock ticks on this PC, against the compositor's own refresh rate.
 fn frame_clock_report() -> String {
-    String::new()
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    let mut ti: DWM_TIMING_INFO = unsafe { zeroed() };
+    ti.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
+    let hz = if unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut ti) } == 0 && ti.rateRefresh.uiDenominator != 0 {
+        ti.rateRefresh.uiNumerator as f64 / ti.rateRefresh.uiDenominator as f64
+    } else {
+        0.0
+    };
+    let ticks = measure_clock(2000);
+    let mean = ticks.iter().sum::<f64>() / ticks.len().max(1) as f64;
+    format!(
+        "compositor refresh: {hz:.1} Hz ({:.2} ms)\r\nframe clock (an idle probe window, 2 s): {} ticks, ms between: {}  (= {:.0} Hz)\r\n",
+        if hz > 0.0 { 1000.0 / hz } else { 0.0 },
+        ticks.len(),
+        summary(&ticks),
+        if mean > 0.0 { 1000.0 / mean } else { 0.0 }
+    )
 }
 
 /// The bitmap as a PNG through GDI+ (for a look at what was measured).

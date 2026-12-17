@@ -8,6 +8,10 @@ mod tiles;
 mod menus;
 mod draw;
 mod bench; // `--bench start`: Start's frames timed off screen
+mod sprites; // icons and labels drawn once, blended every frame
+mod frames; // the frame clock: one frame per refresh of the screen while something moves
+use frames::*;
+use sprites::*;
 pub(crate) use bench::bench;
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
@@ -19,7 +23,7 @@ use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
 use menus::app_menu; // ours, not the bar's of the same name
-use draw::{paint, render}; // ours, not the bar's of the same name
+use draw::{free_back, paint, render}; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
@@ -521,7 +525,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Start => {
-            let layout = start_layout(w);
+            let layout = FRAME_LAYOUT.with_borrow(|l| l.clone()).unwrap_or_else(|| std::rc::Rc::new(start_layout(w)));
             let sy = SCROLL_Y.get();
             let query_empty = QUERY.with_borrow(|q| q.is_empty());
             let mut v = Vec::new();
@@ -689,6 +693,7 @@ const MHEAD_H: i32 = 58;
 
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
+    free_back();
     SEC_DRAG.set(None);
     OPEN_PIN_GROUP.set(None);
     GROUP_RENAME.set(None);
@@ -710,7 +715,7 @@ pub fn close() {
         GHOST.set((h, now_ms(), FIN.get()));
         KillTimer(h, 1);
         KillTimer(h, 2);
-        SetTimer(h, 3, 15, None);
+        request_frame(h); // the fade out, one step a refresh
     }
 }
 
@@ -733,7 +738,8 @@ fn opening_opacity(now: u64) -> f32 {
 }
 
 /// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
-unsafe fn anim_step(hw: HWND) {
+/// True while it still moves.
+unsafe fn anim_step(hw: HWND) -> bool {
     let now = now_ms();
     let (g, gt0, gpos) = GHOST.get();
     if hw == g {
@@ -743,7 +749,9 @@ unsafe fn anim_step(hw: HWND) {
         SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
+            return false;
         }
+        true
     } else if hw == FH.get() {
         let p = opening_opacity(now);
         SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
@@ -751,9 +759,12 @@ unsafe fn anim_step(hw: HWND) {
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if now.saturating_sub(T0.get()) >= 220 {
             KillTimer(hw, 3);
+            return false;
         }
+        true
     } else {
         KillTimer(hw, 3);
+        false
     }
 }
 
@@ -948,7 +959,7 @@ pub fn toggle(k: Kind) {
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
-        SetTimer(hw, 3, 15, None);
+        request_frame(hw); // the fade in, one step a refresh
     }
 }
 
@@ -1287,6 +1298,16 @@ impl QuickState {
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_TIMER && wp == 3 {
         anim_step(hw); // also for the fading-out ghost window
+        return 0;
+    }
+    if msg == WM_APP_FRAME {
+        // a refresh of the screen: the opening (or closing) fade moves on, and what asked for a frame is drawn now
+        if anim_step(hw) {
+            request_frame(hw);
+        }
+        if hw == FH.get() && PAINT_NEXT.replace(false) {
+            RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+        }
         return 0;
     }
     if hw != FH.get() {

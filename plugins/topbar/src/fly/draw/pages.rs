@@ -602,11 +602,7 @@ unsafe fn draw_sized_tile(dc: HDC, rc: RECT, path: &str, size: TileSize, apps: &
         }
         cached_icon(&wpath, px)
     };
-    let draw = |ic: HICON, x: i32, y: i32, s: i32| {
-        if !ic.is_null() {
-            DrawIconEx(dc, x, y, ic, s, s, 0, null_mut(), DI_NORMAL);
-        }
-    };
+    let draw = |ic: HICON, x: i32, y: i32, s: i32| draw_icon(dc, ic, x, y, s);
     let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
     let name = || app_name_for_path(apps, path);
     match size {
@@ -617,8 +613,12 @@ unsafe fn draw_sized_tile(dc: HDC, rc: RECT, path: &str, size: TileSize, apps: &
         TileSize::Medium => {
             if labels {
                 draw(icon(ipx), cx - ipx / 2, rc.top + sc(12) + (px - ipx) / 2, ipx);
+                lap("t-icon");
+                let name = name();
+                lap("t-name");
                 SelectObject(dc, f_small);
-                text(dc, &name(), RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+                label(dc, f_small, &name, RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, true);
+                lap("t-text");
                 SelectObject(dc, f_txt);
             } else {
                 draw(icon(ipx), cx - ipx / 2, cy - ipx / 2, ipx);
@@ -659,7 +659,7 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
             let wpath = wide(path);
             let ic = cached_icon(&wpath, px);
             if !ic.is_null() {
-                DrawIconEx(dc, (rc.left + rc.right - px) / 2, rc.top + sc(12), ic, px, px, 0, null_mut(), DI_NORMAL);
+                draw_icon(dc, ic, (rc.left + rc.right - px) / 2, rc.top + sc(12), px);
             }
             SelectObject(dc, f_small);
             text(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
@@ -681,7 +681,7 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
                     let (mc, mr) = ((m % 2) as i32, (m / 2) as i32);
                     let mx = box_rc.left + pad + mc * (mini + gap);
                     let my = box_rc.top + pad + mr * (mini + gap);
-                    DrawIconEx(dc, mx, my, ic, mini, mini, 0, null_mut(), DI_NORMAL);
+                    draw_icon(dc, ic, mx, my, mini);
                 }
             }
             SelectObject(dc, f_small);
@@ -693,6 +693,9 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
 
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
+    let frame_layout = std::rc::Rc::new(start_layout(w)); // once a frame: rects() below takes it too
+    FRAME_LAYOUT.set(Some(frame_layout.clone()));
+    lap("layout");
     let card = card();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
@@ -759,8 +762,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
     lap("chrome");
-    let layout = start_layout(w);
-    lap("layout");
+    let layout = frame_layout;
     let sy = SCROLL_Y.get();
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
@@ -847,12 +849,11 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     let hit = start_node_rect(*left + 4, *top + 2, *right - 4, *bottom - 2, sy);
                     glow(dc, 6_000_000 + *item as i32, over == Some(Act::GroupHead(*item)), hit, pal().bg, hov, sc(6));
                 }
-                SelectObject(dc, f_head);
-                text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { head_c }, DT_LEFT);
+                lap("c-card");
+                crate::fly::sprites::label(dc, f_head, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { head_c }, false);
                 // the chevron: down while open, right while folded (a click on the heading folds it)
-                SelectObject(dc, f_glyph);
                 let chev = shift(start_node_rect(*right - 30, *top + 4, *right - 6, *bottom, sy), 0, rise);
-                text(dc, if *folded { "\u{E76C}" } else { "\u{E70D}" }, chev, if over == Some(Act::GroupHead(*item)) { pal().text } else { pal().dim }, DT_CENTER);
+                crate::fly::sprites::label(dc, f_glyph, if *folded { "\u{E76C}" } else { "\u{E70D}" }, chev, if over == Some(Act::GroupHead(*item)) { pal().text } else { pal().dim }, true);
                 SelectObject(dc, f_txt);
             }
             StartNode::SectionTile { slot, src, size, left, top, right, bottom } => {
@@ -880,6 +881,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     saved
                 });
                 let Some(path) = slots.get(*slot) else { continue };
+                lap("t-place");
                 let box_rc = tile_inset(rc);
                 if sec_drag.is_some_and(|d| d.src == SecSrc::Tile(*slot)) {
                     fill_outline_alpha(dc, box_rc, 0x1000_0000 | rgb_of(pal().text), 0x5000_0000 | rgb_of(pal().text), 1.0, sc(8));
@@ -891,6 +893,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     fill(dc, box_rc, base, sc(8));
                 }
                 glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                lap("t-glow");
                 draw_sized_tile(dc, rc, path, *size, &apps, card, f_small, f_txt, px, ipx, labels);
                 if let Some(saved) = clipped {
                     RestoreDC(dc, saved);
@@ -981,7 +984,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     let ic = cached_icon(&app.path, px);
                     if !ic.is_null() {
                         let (ix, iy) = if *tile { ((rc.left + rc.right - px) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - px) / 2) };
-                        DrawIconEx(dc, ix, iy, ic, px, px, 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                        draw_icon(dc, ic, ix, iy, px); // at its loaded size: no stretching
                     }
                 }
                 if *tile {

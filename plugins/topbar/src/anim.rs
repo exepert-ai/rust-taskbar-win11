@@ -20,8 +20,25 @@ pub(super) fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Fast at first, landing softly (cubic): what is clicked answers at once.
+pub(super) fn ease_out(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Milliseconds on GetTickCount64's scale (other code compares with it), but to the millisecond: GetTickCount64 moves
+/// in 15.6 ms steps, so animations stepped at 64 Hz whatever the frame rate. Rebased if the two drift apart (sleep).
 pub(super) unsafe fn now_ms() -> u64 {
-    GetTickCount64()
+    static BASE: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+    let tick = GetTickCount64();
+    let mut b = BASE.lock().unwrap();
+    let (t0, tick0) = *b.get_or_insert_with(|| (std::time::Instant::now(), tick));
+    let fine = tick0 + t0.elapsed().as_millis() as u64;
+    if fine.abs_diff(tick) > 64 {
+        *b = Some((std::time::Instant::now(), tick));
+        return tick;
+    }
+    fine
 }
 
 /// Eased 0..1 hover value of one element: glides toward `on` (1) / off (0) instead of jumping. Sets BUSY while it moves,
