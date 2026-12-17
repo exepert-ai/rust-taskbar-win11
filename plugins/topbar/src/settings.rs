@@ -643,7 +643,14 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     .keys("icon icons size bigger larger pinned apps tiles px"),
                 toggle(t!("Анимация", "Animations", ja: "アニメーション", pt: "Animações", zh: "动画", es: "Animaciones", de: "Animationen", fr: "Animations"), crate::opt(Opt::StartNoAnim) == 0, || flip(Opt::StartNoAnim))
                     .hint(t!("и по настройке Windows", "also follows Windows", ja: "Windows の設定にも従う", pt: "segue também o Windows", zh: "也遵循 Windows 设置", es: "también sigue a Windows", de: "folgt auch Windows", fr: "suit aussi Windows").to_string()),
-                toggle(t!("Список А–Я на отдельной странице", "A–Z list on its own page", ja: "A–Z の一覧を別ページに", pt: "Lista A–Z em página própria", zh: "A–Z 列表单独一页", es: "Lista A–Z en su propia página", de: "A–Z-Liste auf eigener Seite", fr: "Liste A–Z sur sa propre page"), crate::opt(Opt::StartAllPage) != 0, || flip(Opt::StartAllPage)),
+                choice(t!("Список всех приложений", "All apps list", ja: "すべてのアプリの一覧", pt: "Lista de todos os apps", zh: "所有应用列表", es: "Lista de todas las aplicaciones", de: "Liste aller Apps", fr: "Liste de toutes les applications"),
+                    &[(0u32, t!("Под закреплёнными", "Below the pins", ja: "ピン留めの下").to_string()), (1, t!("На своей странице", "On its own page", ja: "別のページ").to_string()), (2, t!("Колонкой слева", "Column at the left", ja: "左の列").to_string())],
+                    crate::opt(Opt::StartAllPage), |v| crate::set_opt(Opt::StartAllPage, v))
+                    .hint(t!("колонка — для разделов", "the column: sections style", ja: "列はセクション表示のみ").to_string())
+                    .keys("a-z az all apps list column start11 left page recently installed"),
+                toggle(t!("Недавно установленные", "Recently installed", ja: "最近インストールしたもの", pt: "Instalados recentemente", zh: "最近安装", es: "Instalados recientemente", de: "Zuletzt installiert", fr: "Récemment installées"), crate::opt(Opt::StartNoRecent) == 0, || flip(Opt::StartNoRecent))
+                    .hint(t!("за 14 дней, вверху списка", "last 14 days, at the top of the list", ja: "14 日以内、一覧の先頭").to_string())
+                    .keys("new apps installed recent latest list"),
                 head(t!("Шрифты", "Fonts", ja: "フォント", pt: "Fontes", zh: "字体", es: "Fuentes", de: "Schriften", fr: "Polices")),
                 font_row(t!("Шрифт заголовков", "Headings font", ja: "見出しのフォント", pt: "Fonte dos títulos", zh: "标题字体", es: "Fuente de los títulos", de: "Schrift der Überschriften", fr: "Police des titres"), crate::fonts::HEADINGS),
                 font_row(t!("Шрифт названий приложений", "App names font", ja: "アプリ名のフォント", pt: "Fonte dos nomes dos apps", zh: "应用名称字体", es: "Fuente de los nombres de apps", de: "Schrift der App-Namen", fr: "Police des noms d’applications"), crate::fonts::APPS),

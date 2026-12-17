@@ -132,6 +132,7 @@ struct AppEntry {
     is_store: bool,
     is_group: bool,
     loose: bool,
+    installed: u64, // when it was installed, unix seconds (0: not known)
 }
 
 impl AppEntry {
@@ -141,7 +142,7 @@ impl AppEntry {
         let path_str = wstr(&path);
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
-        Self { name, lower, initials, path, path_str, is_store, is_group, loose }
+        Self { name, lower, initials, path, path_str, is_store, is_group, loose, installed: 0 }
     }
 }
 
@@ -176,7 +177,7 @@ const GRID_H: i32 = 82;
 /// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=12 is picked.
 fn grid_cols() -> usize {
     match crate::opt(crate::Opt::StartCols) {
-        1 => auto_cols(start_w(), group_tiles(), auto_target(), sections_mode()), // Auto: as many as Start's width holds
+        1 => auto_cols(start_w() - if column_mode() { COL_W } else { 0 }, group_tiles(), auto_target(), sections_mode()), // Auto: as many as the pins' width holds
         v => cols_for(v),
     }
 }
@@ -206,7 +207,8 @@ thread_local! {
     static QUERY_GEN: Cell<u64> = const { Cell::new(0) };
     static PINNED_GEN: Cell<u64> = const { Cell::new(0) };
     static OPEN_GROUP_GEN: Cell<u64> = const { Cell::new(0) };
-    static FILTER_CACHE: RefCell<Option<((u64, u64, u64, u64), Vec<usize>)>> = const { RefCell::new(None) };
+    #[allow(clippy::type_complexity)]
+    static FILTER_CACHE: RefCell<Option<((u64, u64, u64, u64, u64), Vec<usize>, usize)>> = const { RefCell::new(None) };
     static SCROLL_Y: Cell<i32> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
@@ -538,7 +540,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                         }
                     }
                     StartNode::AppRow { idx, left, top, right, bottom, .. } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, pane_sy(layout.split, left))) {
                             v.push((rc, Act::App(idx)));
                         }
                     }
@@ -882,6 +884,7 @@ pub fn toggle(k: Kind) {
         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
         SELALL.set(false);
         SCROLL_Y.set(0);
+        SCROLL_LIST.set(0);
         SEL.set(0);
         PASS.set(None);
         NOTE.set(String::new());
@@ -1609,9 +1612,17 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() {
                 let up = (wp >> 16) as i16 > 0;
-                let max_y = max_scroll_y(start_layout(size(Kind::Start).0).content_h);
-                let cur = SCROLL_Y.get();
-                SCROLL_Y.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
+                let layout = start_layout(size(Kind::Start).0);
+                // with the A-Z column, the pane under the pointer scrolls
+                let mut pt = POINT { x, y };
+                ScreenToClient(hw, &mut pt);
+                let (scroll, content) = match layout.split {
+                    Some(s) if pt.x < sc(s) => (&SCROLL_LIST, layout.list_h),
+                    _ => (&SCROLL_Y, layout.content_h),
+                };
+                let max_y = max_scroll_y(content);
+                let cur = scroll.get();
+                scroll.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
                 clear_tile_glide();
                 InvalidateRect(hw, null(), 0);
             }

@@ -126,7 +126,7 @@ pub(crate) fn installed() -> Vec<String> {
     unsafe {
         let dc = GetDC(null_mut());
         let mut lf: LOGFONTW = zeroed();
-        lf.lfCharSet = DEFAULT_CHARSET as u8;
+        lf.lfCharSet = DEFAULT_CHARSET;
         EnumFontFamiliesExW(dc, &lf, Some(each), &mut v as *mut Vec<String> as LPARAM, 0);
         ReleaseDC(null_mut(), dc);
     }

@@ -74,8 +74,8 @@ pub(super) const TILE_GLIDE_MS: f32 = 150.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum StartNode {
-    SectionHeader { text: &'static str, top: i32, bottom: i32 },
-    LetterHeader { label: String, top: i32, bottom: i32 },
+    SectionHeader { text: &'static str, left: i32, right: i32, top: i32, bottom: i32 },
+    LetterHeader { label: String, left: i32, right: i32, top: i32, bottom: i32 },
     /// A group's name over its apps (sections style); `item` is the group's index in `PinLayout.items`.
     /// `top..bottom` is the heading's line; `end` is the bottom of the whole group (its card) as shown now, folding
     /// included, and `folded` whether it is folded (or folding).
@@ -89,12 +89,79 @@ pub(super) enum StartNode {
     AppRow { idx: usize, left: i32, top: i32, right: i32, bottom: i32, tile: bool },
 }
 
+/// The A-Z column's width beside the pinned groups (Start11's layout), logical px.
+pub(super) const COL_W: i32 = 300;
+
+thread_local! {
+    // how far the A-Z column is scrolled (it scrolls on its own beside the pins)
+    pub(super) static SCROLL_LIST: Cell<i32> = const { Cell::new(0) };
+    // how many apps at the top of the list are the recently installed ones
+    pub(super) static RECENT_N: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The A-Z list as a column at the left of the pinned groups (Bar settings: All apps list, sections style only).
+pub(super) fn column_mode() -> bool {
+    crate::opt(crate::Opt::StartAllPage) == 2 && sections_mode() && QUERY.with_borrow(|q| q.is_empty())
+}
+
+/// The scroll of the pane a node at logical x `left` is in: the A-Z column's left of `split`, the rest's.
+pub(super) fn pane_sy(split: Option<i32>, left: i32) -> i32 {
+    if split.is_some_and(|s| left < s) { SCROLL_LIST.get() } else { SCROLL_Y.get() }
+}
+
+/// The apps installed in the last `days` days before `now` (unix seconds), newest first, at most `max`: (index, when).
+pub(super) fn pick_recent(entries: &[(usize, u64)], now: u64, days: u64, max: usize) -> Vec<usize> {
+    let since = now.saturating_sub(days * 86_400);
+    let mut v: Vec<(usize, u64)> = entries.iter().copied().filter(|&(_, t)| t > since && t <= now + 86_400).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.into_iter().take(max).map(|(i, _)| i).collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// When each Store package was installed (its key's last write), by lower-case family name.
+fn store_install_times() -> HashMap<String, u64> {
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW};
+    let mut out = HashMap::new();
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let path = wide(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+        if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+            return out;
+        }
+        let mut buf = [0u16; 512];
+        for i in 0.. {
+            let mut len = buf.len() as u32;
+            let mut ft: windows_sys::Win32::Foundation::FILETIME = zeroed();
+            if RegEnumKeyExW(key, i, buf.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), &mut ft) != 0 {
+                break;
+            }
+            // Name_Version_Arch_ResourceId_PublisherId -> family Name_PublisherId
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            let parts: Vec<&str> = full.split('_').collect();
+            if parts.len() >= 2 {
+                let family = format!("{}_{}", parts[0], parts[parts.len() - 1]).to_lowercase();
+                let t = ((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 10_000_000;
+                let unix = t.saturating_sub(11_644_473_600);
+                let e = out.entry(family).or_insert(0);
+                *e = (*e).max(unix);
+            }
+        }
+        RegCloseKey(key);
+    }
+    out
+}
+
 pub(super) struct StartLayout {
     pub(super) nodes: Vec<StartNode>,
     pub(super) content_h: i32,
     pub(super) pin_count: usize,
     pub(super) app_count: usize,
     pub(super) all_grid: bool,
+    pub(super) split: Option<i32>, // with the A-Z column: where the pins begin (logical x)
+    pub(super) list_h: i32,        // the A-Z column's own height
 }
 
 /// Top of Start's single scrollable viewport under the search bar (and optional store banner) (#352).
@@ -127,7 +194,7 @@ pub(super) fn sections_mode() -> bool {
 
 /// "A-Z list on its own page", while nothing is typed: typing still searches everything.
 pub(super) fn page_mode() -> bool {
-    crate::opt(crate::Opt::StartAllPage) != 0 && QUERY.with_borrow(|q| q.is_empty())
+    crate::opt(crate::Opt::StartAllPage) == 1 && QUERY.with_borrow(|q| q.is_empty()) // 2 is the column
 }
 
 /// Tiles per row inside one group in the sections style (the bar's "Tiles per group row"): 4 unless 3..=6 is picked.
@@ -296,6 +363,7 @@ pub(super) struct SecOpts<'a> {
     pub(super) head_h: i32, // a heading's line
     pub(super) tile_h: i32, // a Medium tile's height
     pub(super) head_above: bool, // the heading over the card (Start11), not inside it
+    pub(super) x0: i32,          // where the groups begin (the A-Z column may come first)
     pub(super) size_of: &'a dyn Fn(&str) -> TileSize,
     pub(super) open_of: &'a dyn Fn(&str) -> f32, // 1 open, 0 folded, between while folding
 }
@@ -304,7 +372,7 @@ pub(super) struct SecOpts<'a> {
 impl SecOpts<'static> {
     /// No cards, normal spacing and headings, every tile Medium, every group open.
     pub(super) fn plain(cols: usize, per_group: usize) -> SecOpts<'static> {
-        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, tile_h: PIN_H, head_above: false, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
+        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, tile_h: PIN_H, head_above: false, x0: 12, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
     }
 }
 
@@ -324,7 +392,7 @@ pub(super) fn sec_opts_now() -> SecOpts<'static> {
             _ => GROUP_HEAD_H,
         },
     };
-    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), head_above: crate::opt(crate::Opt::StartHeadAbove) != 0, size_of: &tile_size, open_of: &fold_open }
+    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), head_above: crate::opt(crate::Opt::StartHeadAbove) != 0, x0: 12, size_of: &tile_size, open_of: &fold_open }
 }
 
 /// Folded groups by lower-case name; `%APPDATA%\topbar-start-collapsed.txt`, one name per line.
@@ -917,7 +985,7 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, o: &S
         .filter_map(|(i, it)| if let StartItem::App(p) = it { Some((AppRef::Loose(i), p.as_str())) } else { None })
         .collect();
     let loose_rows = pack(&loose.iter().map(|r| (o.size_of)(r.1)).collect::<Vec<_>>(), cols * 2).1;
-    place(&mut nodes, &mut slot, &loose, cols * 2, tw / 2, 12, y);
+    place(&mut nodes, &mut slot, &loose, cols * 2, tw / 2, o.x0, y);
     y += loose_rows as i32 * uh;
     if !loose.is_empty() {
         y += o.gap;
@@ -954,7 +1022,7 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, o: &S
     let places = masonry(&heights, gcols, o.gap);
     let mut bottom = y;
     for (((item, name, refs), (c, top)), h) in groups.iter().zip(places).zip(heights) {
-        let (left, top) = (12 + c as i32 * col_w, y + top);
+        let (left, top) = (o.x0 + c as i32 * col_w, y + top);
         let open = (o.open_of)(name);
         let right = left + col_w - gutter;
         let (head, card, tiles_top) = if above {
@@ -989,7 +1057,7 @@ pub(super) fn max_scroll_y(content_h: i32) -> i32 {
 
 /// True when the All section renders as a 6-column tile grid (search results always stay a list).
 pub(super) fn all_grid() -> bool {
-    crate::opt(crate::Opt::StartGrid) != 0 && QUERY.with_borrow(|q| q.is_empty())
+    crate::opt(crate::Opt::StartGrid) != 0 && QUERY.with_borrow(|q| q.is_empty()) && !column_mode() // the column is a list
 }
 
 pub(super) fn letter_bucket(name: &str) -> String {
@@ -1009,6 +1077,10 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
     let sections = sections_mode();
     let pins = PIN_LAYOUT.lock().unwrap().clone();
     let pins_shown = query_empty && !on_all;
+    // with the A-Z column the pins take the width right of it, and the list has its own height
+    let column = column_mode();
+    let (x0, pw) = if column { (COL_W, w - COL_W) } else { (0, w) };
+    let mut list_bottom = 0;
     let pin_count = if !pins_shown { 0 } else if sections { slots_of(&pins).len() } else { pins.items.len() };
     // with the A-Z list on its own page, the Pinned page has no list and the A-Z page no pins
     let f = if paged && !on_all { Vec::new() } else { filtered() };
@@ -1019,6 +1091,8 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
     if pins_shown && (pin_count > 0 || paged) {
         nodes.push(StartNode::SectionHeader {
             text: t!("Закреплённые", "Pinned", ja: "ピン留め済み", pt: "Fixados", zh: "已固定", es: "Anclados", de: "Angeheftet", fr: "Épinglés", tr: "Sabitlenenler", tw: "已釘選"),
+            left: x0 + 24,
+            right: w - 24,
             top: y,
             bottom: y + START_HEADER_H,
         });
@@ -1027,7 +1101,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         }
         y += START_HEADER_H;
         if sections {
-            let (more, bottom) = section_nodes(&pins, w, &SecOpts { cols, ..sec_opts_now() }, y);
+            let (more, bottom) = section_nodes(&pins, pw, &SecOpts { cols, x0: x0 + 12, ..sec_opts_now() }, y);
             nodes.extend(more);
             y = bottom;
         } else {
@@ -1047,9 +1121,11 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         y += SECTION_GAP;
     }
 
-    if query_empty && (!paged || on_all) {
+    if query_empty && (!paged || on_all) && !column {
         nodes.push(StartNode::SectionHeader {
             text: t!("Все", "All", ja: "すべて", pt: "Todos", zh: "全部", es: "Todo", de: "Alle", fr: "Tout", tr: "Tümü", tw: "全部"),
+            left: 24,
+            right: w - 24,
             top: y,
             bottom: y + START_HEADER_H,
         });
@@ -1077,20 +1153,33 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         let apps = APPS.lock().unwrap();
         let open_folder = OPEN_GROUP.lock().unwrap().clone();
         let mut last_bucket: Option<String> = None;
+        // the A-Z list: under the pins, or in its own column (its own height, from 0)
+        let (lx, rx) = if column { (12, COL_W - 8) } else { (12, w - 12) };
+        let mut ly = if column { 0 } else { y };
+        let recent_n = RECENT_N.get().min(f.len());
+        if recent_n > 0 {
+            nodes.push(StartNode::SectionHeader { text: t!("Недавно установленные", "Recently installed", ja: "最近インストールしたもの", pt: "Instalados recentemente", zh: "最近安装", es: "Instalados recientemente", de: "Zuletzt installiert", fr: "Récemment installées"), left: lx + 12, right: rx, top: ly, bottom: ly + START_HEADER_H });
+            ly += START_HEADER_H;
+        }
         for (idx, &ai) in f.iter().enumerate() {
-            if let Some(app) = apps.get(ai) {
+            if let Some(app) = apps.get(ai).filter(|_| idx >= recent_n) {
                 let is_folder_child = !app.is_group && !open_folder.is_empty() && group_of(&app.path_str) == Some(open_folder.as_str());
                 if !is_folder_child {
                     let bucket = letter_bucket(&app.name);
                     if last_bucket.as_deref() != Some(bucket.as_str()) {
-                        nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
-                        y += LETTER_H;
+                        nodes.push(StartNode::LetterHeader { label: bucket.clone(), left: lx + 12, right: rx, top: ly, bottom: ly + LETTER_H });
+                        ly += LETTER_H;
                         last_bucket = Some(bucket);
                     }
                 }
             }
-            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + list_h(), tile: false });
-            y += list_h();
+            nodes.push(StartNode::AppRow { idx, left: lx, top: ly, right: rx, bottom: ly + list_h(), tile: false });
+            ly += list_h();
+        }
+        if column {
+            list_bottom = ly;
+        } else {
+            y = ly;
         }
     } else {
         for idx in 0..app_count {
@@ -1099,7 +1188,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         }
     }
 
-    StartLayout { nodes, content_h: y, pin_count, app_count, all_grid: grid_all }
+    StartLayout { nodes, content_h: y, pin_count, app_count, all_grid: grid_all, split: column.then_some(COL_W), list_h: list_bottom }
 }
 
 /// Physical client RECT for a layout node at the given logical pixel scroll offset.
@@ -1209,6 +1298,17 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
     });
     if let Some((top, bottom)) = bounds {
         let vp_h = start_vp_h();
+        if layout.split.is_some() && next >= layout.pin_count {
+            // in the A-Z column: its own scroll
+            let mut sy = SCROLL_LIST.get();
+            if top < sy {
+                sy = top;
+            } else if bottom > sy + vp_h {
+                sy = bottom - vp_h;
+            }
+            SCROLL_LIST.set(sy.clamp(0, max_scroll_y(layout.list_h)));
+            return true;
+        }
         let mut sy = SCROLL_Y.get();
         if next == 0 {
             sy = 0;
@@ -1263,7 +1363,9 @@ pub fn load_apps() {
                 walk(&p, depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let entry = AppEntry::new(name, wide(&p.to_string_lossy()), false);
+                let mut entry = AppEntry::new(name, wide(&p.to_string_lossy()), false);
+                // a shortcut is made when its app is installed
+                entry.installed = e.metadata().ok().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
                 if !entry.lower.contains("uninstall") {
                     out.push(entry);
                 }
@@ -1278,10 +1380,12 @@ pub fn load_apps() {
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
+    let store_times = store_install_times();
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
-            let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
+            let mut entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
+            entry.installed = id.split('!').next().and_then(|fam| store_times.get(&fam.to_lowercase())).copied().unwrap_or(0);
             if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
                 v.push(entry);
             }
@@ -1586,15 +1690,27 @@ pub(super) fn find_loose_exes(hw: HWND) {
 }
 
 pub(super) fn filtered() -> Vec<usize> {
-    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get());
-    if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+    // the recently installed come first in the A-Z list: the day and the switch are part of what it depends on
+    let recent_on = crate::opt(crate::Opt::StartNoRecent) == 0 && !all_grid();
+    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), unix_now() / 3600 * 2 + recent_on as u64);
+    if let Some((cached, n)) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, _, _)| *k == key).map(|(_, v, n)| (v.clone(), *n))) {
+        RECENT_N.set(n);
         return cached;
     }
+    let mut recent_n = 0;
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let apps = APPS.lock().unwrap();
     let res: Vec<usize> = if q.is_empty() {
         let paths: Vec<String> = apps.iter().map(|a| a.path_str.clone()).collect();
-        grouped(&paths, vec![], &OPEN_GROUP.lock().unwrap())
+        let all = grouped(&paths, vec![], &OPEN_GROUP.lock().unwrap());
+        let recent = if recent_on {
+            let times: Vec<(usize, u64)> = apps.iter().enumerate().filter(|(_, a)| !a.is_group && a.installed > 0).map(|(i, a)| (i, a.installed)).collect();
+            pick_recent(&times, unix_now(), 14, 10)
+        } else {
+            Vec::new()
+        };
+        recent_n = recent.len();
+        recent.into_iter().chain(all).collect()
     } else {
         // typed in the wrong layout: those matches come after the direct ones
         let fq = flip_layout(&q);
@@ -1625,7 +1741,8 @@ pub(super) fn filtered() -> Vec<usize> {
         v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
         v.into_iter().map(|x| x.2).collect()
     };
-    FILTER_CACHE.set(Some((key, res.clone())));
+    RECENT_N.set(recent_n);
+    FILTER_CACHE.set(Some((key, res.clone(), recent_n)));
     res
 }
 
@@ -2178,7 +2295,7 @@ mod layout_tests {
         // items: 0 a, 1 [Tools t1 t2 t3], 2 [Music spotify m2], 3 b
         let layout = PinLayout::parse(SAMPLE);
         let (mut nodes, _) = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0);
-        nodes.insert(0, StartNode::SectionHeader { text: "Pinned", top: -34, bottom: 0 });
+        nodes.insert(0, StartNode::SectionHeader { text: "Pinned", left: 24, right: 536, top: -34, bottom: 0 });
         let len = |i: usize| match layout.items.get(i) {
             Some(crate::start_pins::StartItem::Group { apps, .. }) => apps.len(),
             _ => 0,
@@ -2302,6 +2419,29 @@ mod layout_tests {
         for t in nodes.iter().filter_map(|n| if let StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), left, right, .. } = *n { Some((left, right)) } else { None }) {
             assert!(heads.iter().any(|h| t.0 >= h.0 && t.1 <= h.1), "a tile sits inside a group's padding: {t:?}");
         }
+    }
+
+    #[test]
+    fn recently_installed_are_the_last_two_weeks_newest_first() {
+        let now = 1_000_000_000;
+        let day = 86_400;
+        let e = [(0, now - day), (1, now - 20 * day), (2, now - 3 * day), (3, now - 60), (4, 0), (5, now + 10 * day)];
+        assert_eq!(pick_recent(&e, now, 14, 10), [3, 0, 2], "newest first, none older than 14 days, none from the future");
+        assert_eq!(pick_recent(&e, now, 14, 2), [3, 0]);
+        assert!(pick_recent(&[], now, 14, 10).is_empty());
+    }
+
+    #[test]
+    fn the_groups_start_where_the_column_ends() {
+        let layout = PinLayout::parse(SAMPLE);
+        let (nodes, _) = section_nodes(&layout, 560, &SecOpts { x0: COL_W + 12, ..SecOpts::plain(2, 2) }, 0);
+        assert!(nodes.iter().all(|n| match *n {
+            StartNode::SectionTile { left, .. } | StartNode::GroupHeader { left, .. } => left >= COL_W + 12,
+            _ => true,
+        }));
+        assert_eq!(pane_sy(Some(COL_W), 12), SCROLL_LIST.get());
+        assert_eq!(pane_sy(Some(COL_W), COL_W + 12), SCROLL_Y.get());
+        assert_eq!(pane_sy(None, 12), SCROLL_Y.get());
     }
 
     #[test]

@@ -829,14 +829,12 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             _ => "rows",
         };
         match node {
-            StartNode::SectionHeader { text: heading, top, bottom } => {
-                let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
+            StartNode::SectionHeader { text: heading, left, right, top, bottom } => {
+                let rc = start_node_rect(*left, *top + 2, *right, *bottom - 6, pane_sy(layout.split, *left));
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
-                SelectObject(dc, f_heads.unwrap_or(f_semi));
-                text(dc, heading, rc, pal().text, DT_LEFT);
-                SelectObject(dc, f_txt);
+                crate::fly::sprites::label(dc, f_heads.unwrap_or(f_semi), heading, rc, pal().text, false);
             }
             StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded, card: card_at } => {
                 let order = group_order.get(item).copied().unwrap_or(1);
@@ -955,14 +953,12 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, label, rc, pal().text, DT_CENTER);
                 SelectObject(dc, f_txt);
             }
-            StartNode::LetterHeader { label, top, bottom } => {
-                let rc = start_node_rect(24, *top, w - 24, *bottom, sy);
+            StartNode::LetterHeader { label, left, right, top, bottom } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, pane_sy(layout.split, *left));
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
-                SelectObject(dc, f_text.unwrap_or(f_label));
-                text(dc, label, rc, pal().text, DT_LEFT);
-                SelectObject(dc, f_txt);
+                crate::fly::sprites::label(dc, f_text.unwrap_or(f_label), label, rc, pal().text, false);
             }
             StartNode::PinTile { idx, left, top, right, bottom } => {
                 if active_drag.is_some_and(|d| d.src == PinDragSrc::Top(*idx)) {
@@ -994,7 +990,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
-                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                let rc = start_node_rect(*left, *top, *right, *bottom, pane_sy(layout.split, *left));
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
@@ -1036,12 +1032,20 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     SelectObject(dc, f_txt);
                     continue;
                 }
-                SelectObject(dc, f_apps.unwrap_or(f_txt));
-                text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
-                SelectObject(dc, f_small);
-                let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
-                text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
-                SelectObject(dc, f_txt);
+                let name_r = RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(if layout.split.is_some() { 24 } else { 110 }), bottom: rc.bottom };
+                crate::fly::sprites::label(dc, f_apps.unwrap_or(f_txt), &app.name, name_r, pal().text, false);
+                // a recently installed app: a small dot of the accent
+                if q.is_empty() && *idx < RECENT_N.get() {
+                    let (cx, cy) = (rc.right - sc(14), (rc.top + rc.bottom) / 2);
+                    fill(dc, RECT { left: cx - sc(3), top: cy - sc(3), right: cx + sc(3), bottom: cy + sc(3) }, pal().accent, sc(6));
+                }
+                // what it is, at the right (not in the narrow A-Z column)
+                if layout.split.is_none() {
+                    SelectObject(dc, f_small);
+                    let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
+                    text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                    SelectObject(dc, f_txt);
+                }
             }
         }
     }
@@ -1140,6 +1144,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     }
 
     lap(part);
+    // the A-Z column's edge
+    if let Some(s) = layout.split {
+        fill(dc, RECT { left: sc(s) - 1, top: sc(vp_top), right: sc(s), bottom: sc(vp_bot) }, mix(pal().bg, pal().text, 0.1), 0);
+    }
     // Floating ghost tile for active drag-and-drop
     if q.is_empty() {
         if let Some(d) = active_drag {
