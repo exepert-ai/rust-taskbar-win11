@@ -90,8 +90,8 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     GetClientRect(hw, &mut cr);
     render(wdc, cr, k);
     KillTimer(hw, 2);
-    if BUSY.get() {
-        PAINT_NEXT.set(true); // something still moves: drawn again at the next refresh of the screen
+    if BUSY.get() || LIGHT_NEXT.get() {
+        PAINT_NEXT.set(BUSY.get()); // something still moves: drawn again at the next refresh of the screen
         request_frame(hw);
     }
     EndPaint(hw, &ps);
@@ -121,8 +121,107 @@ unsafe fn back(wdc: HDC, w: i32, h: i32) -> HDC {
     dc
 }
 
+thread_local! {
+    // the last full frame without its lit edges (RGB lighting draws them on a copy of it): dc, bitmap, old, w, h
+    static LAYER: Cell<(HDC, HBITMAP, HGDIOBJ, i32, i32)> = const { Cell::new((null_mut(), null_mut(), null_mut(), 0, 0)) };
+}
+
+/// RGB lighting (Bar settings): 0 off, 1 wave, 2 breathing, 3 cycle; and one cycle's length, ms.
+pub(super) fn lighting() -> (u32, u64) {
+    let period = match crate::opt(crate::Opt::StartRgbSpeed) {
+        1 => 8000,
+        2 => 2000,
+        _ => 4000,
+    };
+    (crate::opt(crate::Opt::StartRgb).min(3), period)
+}
+
+/// The colour of the `k`-th of `n` lit cards at `now` (its own colour `own` breathes; with animations off, time stands).
+pub(super) fn lit_color(mode: u32, period: u64, now: u64, k: usize, n: usize, own: Option<u32>, base: u32) -> u32 {
+    match mode {
+        2 => mix(base, own.unwrap_or(pal().accent), crate::color::breath(now, period)),
+        3 => crate::color::from_hsv(crate::color::rgb_hue(now, period, k, n, false), 0.8, 1.0),
+        _ => crate::color::from_hsv(crate::color::rgb_hue(now, period, k, n, true), 0.8, 1.0),
+    }
+}
+
+/// The lit edges and stripes of the last full frame, at `now`.
+unsafe fn draw_lights(dc: HDC, now: u64) {
+    let (mode, period) = lighting();
+    let clip = LIT_CLIP.get();
+    let saved = SaveDC(dc);
+    IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+    LIT.with_borrow(|lit| {
+        let n = lit.len();
+        for &(card, stripe, base, k, own) in lit {
+            let c = lit_color(mode, period, now, k, n, own, base);
+            if card.right > card.left && !ring(dc, card, c, base, sc(2), sc(12)) {
+                fill_outline_alpha(dc, card, 0, 0xFF00_0000 | rgb_of(c), sc(2) as f32, sc(12));
+            }
+            if let Some(s) = stripe {
+                fill(dc, s, c, sc(4));
+            }
+        }
+    });
+    RestoreDC(dc, saved);
+}
+
+/// A COLORREF as the RGB of a GDI+ colour.
+fn rgb_of(c: u32) -> u32 {
+    (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
+}
+
+/// A frame where only the lights move: the layer of the last full frame, the lights over it, to the window.
+pub(super) unsafe fn light_frame(hw: HWND) {
+    let wdc = GetDC(hw);
+    let ok = light_into(wdc);
+    ReleaseDC(hw, wdc);
+    if !ok {
+        RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+}
+
+/// The lights over the layer, copied to `wdc`; false without a layer of this size.
+pub(super) unsafe fn light_into(wdc: HDC) -> bool {
+    let (bdc, _, _, w, h) = BACK.get();
+    let (ldc, _, _, lw, lh) = LAYER.get();
+    if bdc.is_null() || ldc.is_null() || (w, h) != (lw, lh) {
+        return false;
+    }
+    BitBlt(bdc, 0, 0, w, h, ldc, 0, 0, SRCCOPY);
+    draw_lights(bdc, now_ms());
+    BitBlt(wdc, 0, 0, w, h, bdc, 0, 0, SRCCOPY);
+    true
+}
+
+/// The frame just drawn (lit edges left out) kept as the layer the lights go over.
+unsafe fn keep_layer(dc: HDC, w: i32, h: i32) {
+    let (mut ldc, _, _, lw, lh) = LAYER.get();
+    if ldc.is_null() || (lw, lh) != (w, h) {
+        free_layer();
+        let b = dib(w, h).0; // a DIB like the back buffer: copying between them is a plain copy
+        ldc = CreateCompatibleDC(dc);
+        let old = SelectObject(ldc, b);
+        LAYER.set((ldc, b, old, w, h));
+    }
+    BitBlt(ldc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+}
+
+fn free_layer() {
+    let (dc, bmp, old, _, _) = LAYER.replace((null_mut(), null_mut(), null_mut(), 0, 0));
+    if !dc.is_null() {
+        unsafe {
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
+}
+
 /// Lets the back buffer go (the flyout closed: a big Start's is several MB).
 pub(super) fn free_back() {
+    free_layer();
+    LIGHT_NEXT.set(false);
     let (dc, bmp, old, _, _) = BACK.replace((null_mut(), null_mut(), null_mut(), 0, 0));
     if !dc.is_null() {
         set_direct(null_mut(), null_mut(), 0, 0);
@@ -185,6 +284,14 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
         Kind::Wifi => paint_wifi(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_gs),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
+    }
+    // RGB lighting that moves: this frame without its lit edges is kept, and the edges go on top
+    let lit = k == Kind::Start && lighting().0 != 0 && animations_on() && LIT.with_borrow(|l| !l.is_empty());
+    LIGHT_NEXT.set(lit);
+    if lit {
+        keep_layer(dc, cr.right, cr.bottom);
+        draw_lights(dc, now_ms());
+        LAST_LIGHT.set(now_ms());
     }
     FRAME_LAYOUT.set(None); // only for this frame's own hit rectangles
     lap("overlays");

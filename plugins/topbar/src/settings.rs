@@ -591,6 +591,15 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     .hint(t!("читаемо всегда", "kept readable", ja: "常に読みやすく").to_string()),
                 toggle(t!("Рамка цветом группы", "Colour the edge", ja: "枠に色を付ける", pt: "Colorir a borda", zh: "边框上色", es: "Colorear el borde", de: "Rand einfärben", fr: "Colorer le bord"), part_on(2), || flip_part(2)),
                 toggle(t!("Полоса сбоку", "Side stripe", ja: "横のライン", pt: "Faixa lateral", zh: "侧边条", es: "Franja lateral", de: "Seitenstreifen", fr: "Bande latérale"), part_on(4), || flip_part(4)),
+                choice(t!("RGB-подсветка", "RGB lighting", ja: "RGB ライティング", pt: "Iluminação RGB", zh: "RGB 灯效", es: "Iluminación RGB", de: "RGB-Beleuchtung", fr: "Éclairage RVB"),
+                    &[(0u32, t!("Нет", "Off", ja: "オフ").to_string()), (1, t!("Волна", "Wave", ja: "ウェーブ").to_string()), (2, t!("Дыхание", "Breathing", ja: "呼吸").to_string()), (3, t!("Цикл", "Cycle", ja: "サイクル").to_string())],
+                    crate::opt(Opt::StartRgb), |v| crate::set_opt(Opt::StartRgb, v))
+                    .hint(t!("пока открыт Пуск", "while Start is open", ja: "スタートを開いている間").to_string())
+                    .keys("rgb rainbow gaming lights glow animated border edge neon"),
+                choice(t!("Скорость подсветки", "Lighting speed", ja: "ライティングの速さ", pt: "Velocidade da iluminação", zh: "灯效速度", es: "Velocidad de la iluminación", de: "Beleuchtungstempo", fr: "Vitesse de l’éclairage"),
+                    &[(1u32, t!("Медленно", "Slow", ja: "遅い").to_string()), (0, t!("Обычно", "Normal", ja: "標準").to_string()), (2, t!("Быстро", "Fast", ja: "速い").to_string())],
+                    crate::opt(Opt::StartRgbSpeed), |v| crate::set_opt(Opt::StartRgbSpeed, v))
+                    .keys("rgb lighting speed"),
                 {
                     let n = crate::fly::group_color_count();
                     let mut r = Row::new(t!("Сбросить цвета групп", "Clear group colours", ja: "グループの色をリセット", pt: "Limpar cores dos grupos", zh: "清除分组颜色", es: "Quitar colores de grupos", de: "Gruppenfarben zurücksetzen", fr: "Effacer les couleurs des groupes"), Kind::Action, |_| crate::fly::clear_group_colors())

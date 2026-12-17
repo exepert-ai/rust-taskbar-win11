@@ -788,6 +788,12 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     // the groups' colours: each one's own, a palette's, one for all (Bar settings and the heading's menu)
     let (parts, tint) = (parts_of(crate::opt(crate::Opt::StartCardParts)), card_tint());
     let card_base = mix(card, pal().text, 0.03);
+    // RGB lighting: moving, the edges are left out here and drawn over the frame; still (animations off), drawn now
+    let (rgb, rgb_period) = lighting();
+    let rgb_moves = rgb != 0 && animations_on();
+    LIT.with_borrow_mut(Vec::clear);
+    LIT_CLIP.set(RECT { left: 0, top: sc(vp_top), right: sc(w), bottom: sc(vp_bot) });
+    let n_groups = layout.nodes.iter().filter(|n| matches!(n, StartNode::GroupHeader { .. })).count();
     // where each group's card ends now (a folding group clips its tiles there)
     let group_end: HashMap<usize, i32> = layout.nodes.iter().filter_map(|n| match *n {
         StartNode::GroupHeader { item, end, .. } => Some((item, end)),
@@ -847,9 +853,21 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                             Some(c) if parts.edge => mix(c, base, 0.3),
                             _ => edge(base),
                         };
-                        panel(dc, cr, base, edge_c, sc(12));
-                        if let (Some(c), true) = (gc, parts.stripe) {
-                            fill(dc, RECT { left: cr.left + sc(5), top: cr.top + sc(10), right: cr.left + sc(9), bottom: (cr.bottom - sc(10)).max(cr.top + sc(20)) }, c, sc(4));
+                        let stripe = RECT { left: cr.left + sc(5), top: cr.top + sc(10), right: cr.left + sc(9), bottom: (cr.bottom - sc(10)).max(cr.top + sc(20)) };
+                        let k = order.saturating_sub(1);
+                        if rgb_moves {
+                            panel(dc, cr, base, base, sc(12)); // its edge comes with the lights
+                            LIT.with_borrow_mut(|l| l.push((cr, (gc.is_some() && parts.stripe).then_some(stripe), base, k, gc)));
+                        } else {
+                            panel(dc, cr, base, edge_c, sc(12));
+                            if rgb != 0 {
+                                let c = lit_color(rgb, rgb_period, 0, k, n_groups, gc, base);
+                                ring(dc, cr, c, base, sc(2), sc(12));
+                            }
+                            if let (Some(c), true) = (gc, parts.stripe) {
+                                let c = if rgb != 0 { lit_color(rgb, rgb_period, 0, k, n_groups, gc, base) } else { c };
+                                fill(dc, stripe, c, sc(4));
+                            }
                         }
                     }
                 }

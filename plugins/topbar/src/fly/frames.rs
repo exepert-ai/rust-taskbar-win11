@@ -12,6 +12,12 @@ pub(super) const WM_APP_FRAME: u32 = WM_APP + 30;
 thread_local! {
     // the window drew a frame that still moves: draw it again at the next tick
     pub(super) static PAINT_NEXT: Cell<bool> = const { Cell::new(false) };
+    // RGB lighting moves: the lit edges are drawn again (60 times a second) over the layer of the last full frame
+    pub(super) static LIGHT_NEXT: Cell<bool> = const { Cell::new(false) };
+    pub(super) static LAST_LIGHT: Cell<u64> = const { Cell::new(0) };
+    // the lit cards of the last full frame: (card, stripe, base colour, k-th group, its colour), and the clip of them
+    pub(super) static LIT: RefCell<Vec<(RECT, Option<RECT>, u32, usize, Option<u32>)>> = const { RefCell::new(Vec::new()) };
+    pub(super) static LIT_CLIP: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
     // Start's layout while one frame draws it (its hit rectangles need it too: computed once)
     pub(super) static FRAME_LAYOUT: RefCell<Option<std::rc::Rc<StartLayout>>> = const { RefCell::new(None) };
 }

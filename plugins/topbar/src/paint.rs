@@ -38,6 +38,29 @@ pub(super) unsafe fn direct_target(dc: HDC) -> Option<(*mut u32, i32, i32, RECT)
     Some((dst, dw, dh, clip))
 }
 
+/// Blends premultiplied pixels (`bits`, `stride` wide, from (sx, sy)) into a DIB we know at (x, y), `w` × `h`, within
+/// its clip box. GDI's pending drawing must be flushed first.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn blend_raw((dst, dw, dh, clip): (*mut u32, i32, i32, RECT), bits: *const u32, stride: i32, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32) {
+    let (l, t) = (x.max(clip.left).max(0), y.max(clip.top).max(0));
+    let (r, btm) = ((x + w).min(clip.right).min(dw), (y + h).min(clip.bottom).min(dh));
+    if l >= r || t >= btm {
+        return;
+    }
+    for py in t..btm {
+        let srow = bits.add(((sy + py - y) * stride + sx - x) as usize);
+        let drow = dst.add((py * dw) as usize);
+        for px in l..r {
+            let sp = *srow.add(px as usize);
+            if sp >> 24 == 0 {
+                continue; // nothing there
+            }
+            let d = drow.add(px as usize);
+            *d = over(sp, *d);
+        }
+    }
+}
+
 /// Premultiplied `src` over `dst`.
 pub(super) fn over(src: u32, dst: u32) -> u32 {
     let a = src >> 24;
@@ -70,34 +93,13 @@ pub(super) unsafe fn dib(w: i32, h: i32) -> (HBITMAP, *mut u32) {
 /// within `dc`'s clipping: straight into the pixels when `dc` draws into a DIB we know, else through GdiAlphaBlend.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn blend(dc: HDC, b: HBITMAP, bits: *const u32, stride: i32, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32) {
-    use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GdiAlphaBlend, GdiFlush, GetClipBox};
-    let (ddc, dst, dw, dh) = DIRECT.get();
-    if dc == ddc && !dst.is_null() && !bits.is_null() {
-        let mut clip: RECT = zeroed();
-        let mut org = POINT { x: 0, y: 0 };
-        windows_sys::Win32::Graphics::Gdi::GetViewportOrgEx(dc, &mut org);
-        if GetClipBox(dc, &mut clip) == 0 || org.x != 0 || org.y != 0 {
-            clip = RECT { left: 0, top: 0, right: dw, bottom: dh };
-        }
-        let (l, t) = (x.max(clip.left).max(0), y.max(clip.top).max(0));
-        let (r, btm) = ((x + w).min(clip.right).min(dw), (y + h).min(clip.bottom).min(dh));
-        if l >= r || t >= btm {
+    use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GdiAlphaBlend};
+    if !bits.is_null() {
+        if let Some(target) = direct_target(dc) {
+            windows_sys::Win32::Graphics::Gdi::GdiFlush(); // what GDI drew there is in the pixels first
+            blend_raw(target, bits, stride, x, y, w, h, sx, sy);
             return;
         }
-        GdiFlush(); // what GDI drew there is in the pixels first
-        for py in t..btm {
-            let srow = bits.add(((sy + py - y) * stride + sx - x) as usize);
-            let drow = dst.add((py * dw) as usize);
-            for px in l..r {
-                let sp = *srow.add(px as usize);
-                if sp >> 24 == 0 {
-                    continue; // nothing there
-                }
-                let d = drow.add(px as usize);
-                *d = over(sp, *d);
-            }
-        }
-        return;
     }
     let mut sdc = BLEND_DC.get();
     if sdc.is_null() {
@@ -177,6 +179,28 @@ pub(super) unsafe fn fast_surface(dc: HDC, r: RECT, edge: u32, base: u32, d: i32
     corners(dc, inner, base, (d - 2).max(1))
 }
 
+/// A ring `t` px wide in `color` around the rounded rectangle `r` (corners `d` across) whose inside is `base`: the
+/// edge of a lit card, drawn over a card already there.
+pub(super) unsafe fn ring(dc: HDC, r: RECT, color: u32, base: u32, t: i32, d: i32) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{DC_BRUSH, SetDCBrushColor};
+    let inner = RECT { left: r.left + t, top: r.top + t, right: r.right - t, bottom: r.bottom - t };
+    let Some((_, rc)) = round_parts(r, d) else { return false };
+    if round_parts(inner, (d - 2 * t).max(1)).is_none() || !corners(dc, r, color, d) {
+        return false;
+    }
+    SetDCBrushColor(dc, color);
+    let brush = GetStockObject(DC_BRUSH) as HBRUSH;
+    for s in [
+        RECT { left: r.left + rc, top: r.top, right: r.right - rc, bottom: r.top + t },
+        RECT { left: r.left + rc, top: r.bottom - t, right: r.right - rc, bottom: r.bottom },
+        RECT { left: r.left, top: r.top + rc, right: r.left + t, bottom: r.bottom - rc },
+        RECT { left: r.right - t, top: r.top + rc, right: r.right, bottom: r.bottom - rc },
+    ] {
+        FillRect(dc, &s, brush);
+    }
+    corners(dc, inner, base, (d - 2 * t).max(1))
+}
+
 /// A rounded fill without GDI+: plain rectangles for the body and the four anti-aliased corners blended from a scratch
 /// bitmap. False when the shape does not suit (the caller takes GDI+).
 unsafe fn fast_round(dc: HDC, r: RECT, c: u32, d: i32) -> bool {
@@ -222,6 +246,13 @@ unsafe fn corners(dc: HDC, r: RECT, c: u32, d: i32) -> bool {
         }
     });
     let w = 2 * CORNER_MAX;
+    // into a DIB we know: the clip looked up once for the four corners
+    if let Some(target) = direct_target(dc) {
+        for (x, y, sx, sy) in [(r.left, r.top, 0, 0), (r.right - rc, r.top, CORNER_MAX, 0), (r.left, r.bottom - rc, 0, CORNER_MAX), (r.right - rc, r.bottom - rc, CORNER_MAX, CORNER_MAX)] {
+            blend_raw(target, bits, w, x, y, rc, rc, sx, sy);
+        }
+        return true;
+    }
     blend(dc, scratch, bits, w, r.left, r.top, rc, rc, 0, 0);
     blend(dc, scratch, bits, w, r.right - rc, r.top, rc, rc, CORNER_MAX, 0);
     blend(dc, scratch, bits, w, r.left, r.bottom - rc, rc, rc, 0, CORNER_MAX);

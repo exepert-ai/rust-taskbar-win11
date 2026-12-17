@@ -31,7 +31,7 @@ pub(crate) fn parse_hex(s: &str) -> Option<u32> {
         6 => u32::from_str_radix(t, 16).ok()?,
         3 => {
             let d: Vec<u32> = t.chars().map(|c| c.to_digit(16).unwrap()).collect();
-            (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17
+            ((d[0] * 17) << 16) | ((d[1] * 17) << 8) | (d[2] * 17)
         }
         _ => return None,
     };
@@ -185,10 +185,10 @@ mod tests {
 
     #[test]
     fn hex_round_trips_and_short_forms() {
-        assert_eq!(hex(rgbx(0x12AB_EF)), "#12ABEF");
-        assert_eq!(parse_hex("#12abef"), Some(rgbx(0x12AB_EF)));
-        assert_eq!(parse_hex(" 12ABEF "), Some(rgbx(0x12AB_EF)));
-        assert_eq!(parse_hex("#F80"), Some(rgbx(0xFF88_00)));
+        assert_eq!(hex(rgbx(0x12ABEF)), "#12ABEF");
+        assert_eq!(parse_hex("#12abef"), Some(rgbx(0x12ABEF)));
+        assert_eq!(parse_hex(" 12ABEF "), Some(rgbx(0x12ABEF)));
+        assert_eq!(parse_hex("#F80"), Some(rgbx(0xFF8800)));
         assert_eq!(parse_hex("#12ABE"), None);
         assert_eq!(parse_hex("zzzzzz"), None);
         assert_eq!(channels(rgbx(0x102030)), (0x10, 0x20, 0x30));

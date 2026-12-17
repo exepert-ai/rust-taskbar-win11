@@ -122,6 +122,17 @@ pub fn bench(what: &str, frames: usize, report: &str) {
         for (k, ms) in parts {
             out.push_str(&format!("  {k:<12} {:.3}\r\n", ms / frames.max(1) as f64));
         }
+        // RGB lighting alone: the layer and the lights over it
+        if LIGHT_NEXT.get() {
+            let mut lt = Vec::new();
+            for _ in 0..300 {
+                let t = Instant::now();
+                light_into(mem);
+                lt.push(t.elapsed().as_secs_f64() * 1000.0);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            out.push_str(&format!("lighting-only frame ms: {}\r\n", summary(&lt)));
+        }
         out.push_str(&frame_clock_report());
         let _ = std::fs::write(report, out);
         // the last frame, to look at

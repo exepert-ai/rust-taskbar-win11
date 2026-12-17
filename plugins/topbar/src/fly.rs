@@ -24,7 +24,7 @@ use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
 use menus::app_menu; // ours, not the bar's of the same name
-use draw::{free_back, paint, render}; // ours, not the bar's of the same name
+use draw::{free_back, light_frame, light_into, paint, render}; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
@@ -1322,6 +1322,19 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         if hw == FH.get() && PAINT_NEXT.replace(false) {
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+        } else if hw == FH.get() && LIGHT_NEXT.get() {
+            // RGB lighting alone: its edges over the last frame, 60 times a second (anything else waiting: a full frame)
+            if now_ms().saturating_sub(LAST_LIGHT.get()) >= 16 {
+                LAST_LIGHT.set(now_ms());
+                if GetUpdateRect(hw, null_mut(), 0) != 0 {
+                    RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+                } else {
+                    light_frame(hw);
+                }
+            }
+            if LIGHT_NEXT.get() {
+                request_frame(hw);
+            }
         }
         return 0;
     }
