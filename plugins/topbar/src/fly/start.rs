@@ -827,9 +827,9 @@ pub(super) enum SecMark {
 }
 
 /// The drop target under `pt` (layout px) for `src` among the sections `nodes`; `group_len(item)` gives a group's size.
-/// Tile on a group tile: before/after it. Tile on a heading: the end of that group. Tile on a loose tile: the middle
-/// 40 % makes a new group with it, the sides place it loose before/after. Tile on the Pinned heading: loose, at the end.
-/// Group on another group's heading or tiles: that group's place. Anything else: None.
+/// Tile on a group tile: before/after it. Tile on a heading or anywhere else on the group's card: the end of that group.
+/// Tile on a loose tile: the middle 40 % makes a new group with it, the sides place it loose before/after. Tile on the
+/// Pinned heading: loose, at the end. Group on another group's heading, tiles or card: that group's place. Else None.
 pub(super) fn section_drop(nodes: &[StartNode], src: SecSrc, from: Option<crate::start_pins::AppRef>, items: usize, group_len: impl Fn(usize) -> usize, pt: (i32, i32)) -> Option<(SecDrop, SecMark)> {
     use crate::start_pins::{AppRef, Dest};
     let inside = |l: i32, t: i32, r: i32, b: i32| pt.0 >= l && pt.0 < r && pt.1 >= t && pt.1 < b;
@@ -866,6 +866,20 @@ pub(super) fn section_drop(nodes: &[StartNode], src: SecSrc, from: Option<crate:
                 return Some((SecDrop::App(Dest::Loose(items)), SecMark::Box { left: 12, top, right: pt.0.max(24), bottom }));
             }
             _ => {}
+        }
+    }
+    // the rest of a group's card (its whole place without cards): a tile goes to the end of that group, a group takes
+    // its place; a folded card (the heading above it) has no body
+    for n in nodes {
+        if let StartNode::GroupHeader { item, end, card: (left, top, right), .. } = *n {
+            if right > left && end > top && inside(left, top, right, end) {
+                let card = SecMark::Box { left, top, right, bottom: end };
+                return match src {
+                    SecSrc::Tile(_) => Some((SecDrop::App(Dest::InGroup(item, group_len(item))), card)),
+                    SecSrc::Group(gi) if gi != item => Some((SecDrop::Group(item), card)),
+                    SecSrc::Group(_) => None,
+                };
+            }
         }
     }
     None
@@ -2336,6 +2350,32 @@ mod layout_tests {
         assert_eq!(drop(SecSrc::Group(1), None, at(a, 0.5)), None);
         // empty space below everything
         assert_eq!(drop(t1, from, (100, 10_000)), None);
+        // the empty part of a group's place (Tools' second row has one tile of two): the end of that group, or its place
+        let t3 = tile(AppRef::Member(1, 2));
+        let beside = (t3.2 + 10, (t3.1 + t3.3) / 2);
+        assert_eq!(drop(SecSrc::Tile(5), Some(AppRef::Member(2, 0)), beside), Some(SecDrop::App(Dest::InGroup(1, 3))));
+        assert_eq!(drop(SecSrc::Group(2), None, beside), Some(SecDrop::Group(1)));
+        assert_eq!(drop(SecSrc::Group(1), None, beside), None);
+        // the tile there still wins: before or after it
+        assert_eq!(drop(SecSrc::Tile(5), Some(AppRef::Member(2, 0)), at(t3, 0.8)), Some(SecDrop::App(Dest::InGroup(1, 3))));
+        assert_eq!(drop(SecSrc::Tile(5), Some(AppRef::Member(2, 0)), at(t3, 0.2)), Some(SecDrop::App(Dest::InGroup(1, 2))));
+    }
+
+    #[test]
+    fn a_folded_card_under_its_heading_takes_no_drop() {
+        use crate::start_pins::{AppRef, Dest};
+        let layout = PinLayout::parse(SAMPLE);
+        let o = SecOpts { pad: 8, head_above: true, open_of: &|n: &str| if n == "Tools" { 0.0 } else { 1.0 }, ..SecOpts::plain(2, 2) };
+        let (nodes, _) = section_nodes(&layout, 560, &o, 0);
+        let (head, end, card) = nodes.iter().find_map(|n| match *n {
+            StartNode::GroupHeader { item: 1, top, bottom, end, card, .. } => Some(((top, bottom), end, card)),
+            _ => None,
+        }).unwrap();
+        assert!(end <= card.1, "folded with the heading above: no card body");
+        let len = |_: usize| 3;
+        let drop = |pt: (i32, i32)| section_drop(&nodes, SecSrc::Tile(0), Some(AppRef::Loose(0)), layout.items.len(), len, pt).map(|d| d.0);
+        assert_eq!(drop((100, head.1 + 2)), None);
+        assert_eq!(drop((100, (head.0 + head.1) / 2)), Some(SecDrop::App(Dest::InGroup(1, 3)))); // its heading still does
     }
 
     #[test]
