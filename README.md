@@ -1,52 +1,153 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="140"></p>
+<p align="center"><img src="assets/rust-taskbar-logo.svg" alt="" width="128"></p>
 
-<h1 align="center">WinRust</h1>
+<h1 align="center">Rust Taskbar for Windows 11</h1>
 
-<p align="center"><b>Your Windows, minus the bloat.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust: native, tiny and fast.</p>
+<p align="center"><b>A taskbar and Start menu for Windows 10 and 11, written in Rust.</b><br>Pinned groups in coloured cards, your own fonts and icon sizes, a Start11-style list of recently installed apps, and a Start that keeps up with a 180 Hz screen. Built on <a href="https://github.com/Lemxy/WinRust">WinRust</a>.</p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/exepert-ai/rust-taskbar-win11/commits/main"><img src="https://img.shields.io/github/last-commit/exepert-ai/rust-taskbar-win11?style=for-the-badge&logo=github&label=last%20commit&color=B7410E" alt="Last commit"></a>
+  <a href="https://github.com/Lemxy/WinRust"><img src="https://img.shields.io/badge/based%20on-WinRust-0078D4?style=for-the-badge&logo=github" alt="Based on WinRust"></a>
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
   <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
   <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
-  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Download WinRust.exe</b></a> ·
-  <a href="#install">Install</a> ·
-  <a href="#what-gets-installed">What's inside</a> ·
-  <a href="#community">Community</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="#features">Features</a> ·
+  <a href="#start-in-each-style">Styles</a> ·
+  <a href="#build-and-install">Build and install</a> ·
+  <a href="#winrust-underneath">WinRust underneath</a> ·
+  <a href="#credits-and-licence">Credits</a>
 </p>
 
-<p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.fr.md">Français</a></p>
-
 > [!NOTE]
-> **rust-taskbar-win11** is EXEPERT AI's copy of [WinRust](https://github.com/Lemxy/WinRust) by Lemxy and its contributors, with taskbar and Start changes on top. It is not the official WinRust: the download links below point to upstream releases, which do not include these changes, so build this repository from source.
->
-> Changes in this copy (each one is also offered upstream as a pull request):
-> - **Start:** the Pinned page and Pinned Groups from [Lemxy/WinRust#669](https://github.com/Lemxy/WinRust/pull/669) by theguy000, plus 4–8 tile columns, wider and taller panels, groups as headed sections, the A–Z list on its own page, and renaming pinned apps.
-> - **Power:** Sleep and Hibernate buttons next to Restart and Shut down, and Hibernate in Start's footer.
-> - **Other monitors:** readable bars on portrait and narrow screens, with a "›" overflow menu, and side screens' work areas restored when they drift.
-> - **Settings:** Win+I can open Windows' own Settings, and WinRust Settings links to the same page there.
->
-> Licensed like WinRust, under the MIT License or the Apache License 2.0, at your option.
+> **Rust Taskbar for Windows 11** (`rust-taskbar-win11`) is EXEPERT AI's copy of [WinRust](https://github.com/Lemxy/WinRust) by Lemxy and its contributors, with the taskbar and Start changes below on top. It is not the official WinRust and has no releases of its own: [build it from source](#build-and-install). WinRust's own releases do not include these changes.
 
-![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
+![Start with pinned groups in coloured cards, their headings above them, and Recently installed in a column at the left](docs/screenshots/start.webp)
+
+<p align="center"><sub>Start: pinned groups in coloured cards with their headings above them, tiles in four sizes, and the app list in a column with <b>Recently installed</b> at the top. Every screenshot here is a demo setup.</sub></p>
 
 > [!WARNING]
-> **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. The installer tries to create a restore point first (Windows makes one only with System Protection on, at most once in 24 hours), so try it on a spare machine or a VM first.
->
-> **Download only from [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
+> **Read this first.** Like WinRust, this turns off Windows Search, hides the Windows taskbar and can turn off Explorer as the shell. Nothing is code-signed, so SmartScreen will warn you. The installer tries to create a restore point first (Windows makes one only with System Protection on, at most once in 24 hours); try it on a spare machine or a VM first.
 
-## Why WinRust
+## Features
+
+### Pinned groups as sections
+
+- Pinned Groups (from [Lemxy/WinRust#669](https://github.com/Lemxy/WinRust/pull/669) by theguy000) are shown as sections: each group is a card with its heading, and the cards are laid out in columns so no space is left empty.
+- Drag apps between groups and drag whole groups to reorder them. Click a heading to fold or open its group; right-click it to fold or open them all.
+- Four tile sizes: **Small**, **Medium**, **Wide** and **Large** (right-click a tile). Pinned apps can be renamed.
+- The heading sits **inside the card** or **above it**, as in Start11.
+
+| Heading inside the card | Heading above the card |
+|---|---|
+| ![Group headings inside their cards](docs/screenshots/heads-inside.webp) | ![Group headings above their cards](docs/screenshots/heads-above.webp) |
+
+<p align="center"><img src="docs/screenshots/fold.webp" alt="A group folds and opens again; the groups below move into the space" width="620"><br><sub>A group folds and opens again, and the cards around it move into the space.</sub></p>
+
+### Recently installed, in a column
+
+- **All apps list:** below the pins, on its own page behind "All apps", or **a column at the left**, like Start11.
+- In the column, **Recently installed** comes first: what was installed in the last 14 days, newest first, each with a dot. Then every app from A to Z, with its folders. The column scrolls on its own, beside the pins.
+- Recently installed can be turned off in Bar settings.
+
+### Colours for the cards
+
+- A colour for **each group** (right-click its heading → Colour), one of **12 palettes** (Neon, Pastel, Ocean, Sunset, Forest, Synthwave, Nord, Dracula, Catppuccin, Gruvbox, Tokyo Night, Mono), or **one colour for every card**.
+- How strongly the cards are tinted (subtle, medium or bold), and what else takes the colour: the heading, the edge, a stripe.
+- Headings stay readable: a colour too close to its card is lightened or darkened to a 4.5:1 contrast.
+- **A colour picker:** a saturation square and hue slider, Hex, RGB and HSL fields, a screen eyedropper with a magnifier, swatches and your recent colours.
+- **RGB lighting** around the cards: a wave, breathing or a colour cycle, at three speeds.
+
+| A palette (Synthwave), bold | One colour for every card |
+|---|---|
+| ![Group cards coloured from the Synthwave palette](docs/screenshots/colors-synthwave.webp) | ![Every group card in one teal colour](docs/screenshots/colors-one.webp) |
+
+| The colour picker | RGB lighting |
+|---|---|
+| ![The colour picker: a saturation square, a hue slider, Hex, RGB and HSL fields, swatches](docs/screenshots/color-picker.webp) | ![RGB lighting running around the group cards](docs/screenshots/rgb-lighting.webp) |
+
+### Fonts
+
+- Three fonts of your choice: **group headings**, **app names**, and **the rest of Start's text** (the search box, letters, the footer).
+- **The font picker** lists every font on the PC, each shown in its own face, with the most readable ones first. Search, a size from 9 to 28 and Regular, Semibold or Bold, a live preview, and **Theme font** to go back to the style's own.
+
+<p align="center"><img src="docs/screenshots/font-picker.webp" alt="The font picker: a search box, every font in its own face, size, weight and a preview" width="380"></p>
+
+| Headings and app names in Georgia | The same in Cascadia Code |
+|---|---|
+| ![Start with its headings and app names in Georgia](docs/screenshots/fonts-serif.webp) | ![Start with its headings and app names in Cascadia Code](docs/screenshots/fonts-mono.webp) |
+
+### Icon sizes
+
+- **Icons on tiles:** Small 24, Normal 32, Large 40, Extra large 48 or Huge 64 px. Icons are loaded at that size, so they stay sharp, and tiles grow to fit them.
+
+| Small · 24 px | Huge · 64 px |
+|---|---|
+| ![Pinned tiles with 24 px icons](docs/screenshots/icons-small.webp) | ![Pinned tiles with 64 px icons](docs/screenshots/icons-huge.webp) |
+
+### Size Start with the mouse
+
+- Drag Start's top or side edge, or its corner, to make it as big as you like; **Ctrl+arrow keys** do the same from the keyboard.
+- With **Auto** tile columns, more columns appear as Start gets wider.
+
+### Fast at any refresh rate
+
+- Start draws on the display's own frame clock, so it animates at whatever your monitor runs at: 60, 144, 180 or 240 Hz.
+- A frame of a full Start takes **about 3–4 ms; it took 10** (mean 10.2 → 3.3 ms, 95th percentile 13.0 → 4.1 ms, measured with `topbar --bench start`).
+- Folding, hovering and fading ease out, and RGB lighting redraws only the lights.
+
+### Bar settings
+
+- **Search** every setting as you type, from a box at the top of the sidebar: it knows other words for things and forgives typos.
+- **Resize the sidebar** by dragging its edge, and open the window full screen.
+- The Mod store banner at the top of Start is hidden unless you turn it on.
+
+![Bar settings searched for "start": 36 settings match, from the Start button to tile columns, width, height and group cards](docs/screenshots/settings-search.webp)
+
+### Power, other monitors and Windows Settings
+
+- **Sleep** and **Hibernate** next to Restart and Shut down, and Hibernate in Start's footer.
+- **Portrait and narrow monitors** get readable bars: the buttons that do not fit go behind a **›** menu. Side monitors' work areas are put back when they drift.
+- **Win+I** can open Windows' own Settings, and WinRust Settings links to the same page there.
+
+## Start in each style
+
+The style picked in Bar settings → Theme changes Start too:
+
+| Windows 11 Dark | Ruby |
+|---|---|
+| ![Start in the Windows 11 Dark style](docs/screenshots/style-win11-dark.webp) | ![Start in the Ruby style](docs/screenshots/style-ruby.webp) |
+| **Terminal** | **White road** |
+| ![Start in the Terminal style](docs/screenshots/style-terminal.webp) | ![Start in the White road style](docs/screenshots/style-road.webp) |
+
+## Build and install
+
+Needs Windows 10 or 11 x64 and Rust stable (1.88 or later) with the MSVC toolchain.
+
+```powershell
+git clone https://github.com/exepert-ai/rust-taskbar-win11
+cd rust-taskbar-win11
+powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+```
+
+1. Run the result, `target\release\plugin-launcher.exe`, as administrator. It is WinRust's installer with this repository's programs inside.
+2. Pick **Express** or **Custom** and press **Install** (see [the installer](#the-installer) for what each one does).
+3. Later, to rebuild and reinstall only the bar: `scripts\update-plugin.ps1 topbar`.
+
+> [!IMPORTANT]
+> The installer also creates WinRust's automatic updates: a `WinRust-update` task that installs **WinRust's own** newer releases, which would put WinRust's programs back in place of this build's. To keep this build, disable that task in Task Scheduler (as administrator: `schtasks /Change /TN WinRust-update /Disable`).
+
+The screenshots on this page are drawn off screen from a demo setup by `scripts\readme-shots.ps1`, so they show none of the PC's own apps.
+
+## WinRust underneath
+
+Everything apart from the changes above is WinRust as Lemxy and its contributors made it: the file manager, file search, Task Manager, Settings and the rest. What follows is WinRust's own documentation, for this copy.
+
+### Why WinRust
 
 <table>
 <tr>
@@ -61,7 +162,9 @@
 </tr>
 </table>
 
-## See it
+### See it
+
+![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
 
 | Run (Win+R) | File manager |
 |---|---|
@@ -71,9 +174,11 @@
 
 ![Task Manager](docs/screenshots/task-manager.webp)
 
-## Install
+### The installer
 
-1. Download `WinRust.exe` from the [latest release](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64).
+These are WinRust's steps for its own `WinRust.exe`; the installer you [build from this repository](#build-and-install) works the same way, with this copy's programs inside.
+
+1. Download `WinRust.exe` from [WinRust's latest release](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64), or build this repository's.
 2. Run it as administrator.
 3. Pick **Express (recommended)** and press **Install**: search, Task Manager, the bar, Settings, disk analysis and the photo viewer, nothing removed and Explorer left in place. Or pick **Custom (advanced)** to tick the components yourself, including `rust-explorer` (replaces the Windows Explorer shell; also the **Replace Explorer** switch behind the gear on the topbar row) and the extras. They are installed in the right order; one that fails or is skipped does not stop the others, and the last page lists each component with its result.
 
@@ -92,7 +197,7 @@ If UAC asks for **another administrator's** password, the per-user settings (sta
 
 The installer is in English. Its corner holds a language drop-down — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (a text without a translation shows in English); the same list sits behind the gear on the bar (**Bar settings → Language**), and rust-settings has it on its Personalization page (**Interface language**). The choice is stored in `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`); every running WinRust program switches within a second, no restart needed (a window that builds some texts when it opens, such as menus or column headers, shows those in the new language the next time it opens).
 
-## Antivirus warnings
+### Antivirus warnings
 
 Some antivirus programs (Kaspersky, ESET, a few engines on VirusTotal) flag `WinRust.exe` or delete one of the programs it unpacks. These are heuristic guesses, not a known malware signature. WinRust looks suspicious to them because:
 
@@ -107,7 +212,7 @@ To check what you downloaded:
 
 If the installer says a file was removed, your antivirus took it: restore it from quarantine, and please report it to the vendor as a false positive (most have a web form for that).
 
-## Remove
+### Remove
 
 - **Remove WinRust** on the installer's first page undoes everything: Windows Search, the taskbar, Explorer and the services come back.
 - Without the installer (for example, antivirus deleted it): **Settings → Apps → Installed apps → WinRust → Uninstall** does the same as Remove WinRust.
@@ -116,7 +221,7 @@ If the installer says a file was removed, your antivirus took it: restore it fro
 
 On uninstall, `rust-explorer` restores the service startup values and the svchost grouping threshold saved before installation. Services whose startup settings were changed also return to the running or stopped state recorded before the change. Older installs can only restore the values they saved.
 
-## What gets installed
+### What gets installed
 
 | Plugin | What you get | What it changes in Windows |
 |---|---|---|
@@ -136,7 +241,7 @@ On the WinRust desktop, right-click empty space and enable **Use WinRust theme f
 
 Every change is reversible: uninstall puts back the values that were there before.
 
-## Styles
+### Styles
 
 The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer) and the search window (Alt+Space):
 
@@ -164,7 +269,7 @@ For a teal floating dock, append the two lines from [Mist Teal](assets/themes/mi
 
 Turn on **Transparent preview background** in the bar settings (transparency section) to make the edges of Alt+Tab and taskbar window previews translucent. Window cards, titles and live thumbnails stay solid. This option is off by default and independent of **Bar opacity**.
 
-## Benchmark
+### Benchmark
 
 One-off measurements on one machine (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Treat them as orders of magnitude, not lab numbers.
 
@@ -184,7 +289,7 @@ One-off measurements on one machine (Windows 11 IoT Enterprise 10.0.26300, RTX 4
 
 In short: **61–99% faster or smaller in the size/speed tests, equal on idle CPU and on copying one big file.** Caveats: rs searches a ready-made MFT index (it pays 53 MB of memory for that), while `dir` and PowerShell walk the disk from scratch; explorer.exe was still running with its windows during the test, so the memory gain is slightly overstated; Windows Search and the stock Task Manager were not compared. The copy and ZIP runs (`cargo test -p rust-explorer --release bench -- --ignored`) were single runs on data that was just written, so both sides read from the memory cache; our ZIP was slightly bigger (0.9 MB vs 0.7 MB) because each file is compressed on its own core.
 
-### Background load
+#### Background load
 
 The programs that stay running, before and after the event-driven rework of v0.5.7, on the same machine: CPU time used over 60 s of an idle desktop (the process's `TotalProcessorTime`), private memory and open handles. "Before" is the build that was installed just before the rework.
 
@@ -197,15 +302,15 @@ The programs that stay running, before and after the event-driven rework of v0.5
 
 What changed: the bar follows window events instead of listing every window twice a second, and draws its background once instead of on every frame; rs-launcher no longer refreshes the whole process list every 2 s; rs-shell stopped starting reg.exe and taking process snapshots. The idle-CPU row of the table above was measured another way, before this work.
 
-## Community
+### WinRust's community
 
 <p align="center">
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-WinRust%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" height="42"></a>
 </p>
-<p align="center">Questions, help, ideas and your setups: chat with other users and the developer, in English and Russian.</p>
+<p align="center">WinRust's own Discord: questions, help, ideas and setups, with other users and WinRust's developer, in English and Russian.</p>
 
-- **Found a bug or want a feature?** [Open an issue](https://github.com/Lemxy/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. English or Russian are both fine.
-- **Pull requests are welcome.** One fix or one feature per PR, built and tested (`cargo test --workspace`). Big PRs that mix many changes are hard to review and get closed.
+- **A bug in this copy's taskbar or Start changes?** [Open an issue here](https://github.com/exepert-ai/rust-taskbar-win11/issues/new). For the rest of WinRust, [open an issue upstream](https://github.com/Lemxy/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. WinRust's issues take English or Russian.
+- **Pull requests to WinRust are welcome.** One fix or one feature per PR, built and tested (`cargo test --workspace`). Big PRs that mix many changes are hard to review and get closed.
 - **Translations** live in the code: the `t!` / `tf!` macros in `common/`. A new language means adding it there and to every text.
 
 ---
@@ -277,13 +382,18 @@ It keeps the WinRust taskbar and tools while Windows owns desktop icons and menu
 3. `src/install/<name>.rs` with an install/uninstall pair (and a `mod` line in `src/install/mod.rs`). Save the original values before changing anything, so uninstall can put them back.
 4. An entry in `PLUGINS` (`src/main.rs`). The window, its height and the command line pick it up on their own.
 
-## License
+## Credits and licence
 
-Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+- **[WinRust](https://github.com/Lemxy/WinRust)** by Lemxy and its [contributors](CONTRIBUTORS.md): everything this is built on.
+- **Pinned Groups** from [Lemxy/WinRust#669](https://github.com/Lemxy/WinRust/pull/669) by theguy000.
+- Some of these changes are also offered to WinRust as pull requests.
+- WinRust's README in other languages (it describes WinRust itself): [Русский](README.ru.md) · [日本語](README.ja.md) · [Português (Brasil)](README.pt-BR.md) · [简体中文](README.zh.md) · [한국어](README.ko.md) · [Français](README.fr.md)
+
+Licensed like WinRust, under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 ---
 
 <p align="center">
-  <img src="assets/logo.svg" alt="" width="42"><br>
-  <sub>Made with Rust · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">Report a bug</a> · Star the repo if WinRust helps you</sub>
+  <img src="assets/rust-taskbar-logo.svg" alt="" width="42"><br>
+  <sub>Rust Taskbar for Windows 11 · built on <a href="https://github.com/Lemxy/WinRust">WinRust</a> · <a href="https://github.com/exepert-ai/rust-taskbar-win11/issues/new">Report a bug</a></sub>
 </p>
