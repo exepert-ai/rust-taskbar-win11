@@ -10,12 +10,50 @@ const NAV_TOP: i32 = 12;
 const NAV_H: i32 = 40;
 const TOP: i32 = 76; // the first row under the section title
 const ROW: i32 = 44;
+const RAIL_W: i32 = 56; // the section list as icons only, on a narrow window
+const RAIL_BELOW: i32 = 760; // logical width under which the list becomes that rail
+const CONTENT_MAX: i32 = 960; // the rows' column never gets wider; a wide or full-screen window centres it
+
+/// Width of the section list in a window `cw` logical px wide.
+fn side_w(cw: i32) -> i32 {
+    if cw < RAIL_BELOW { RAIL_W } else { SIDE_W }
+}
+
+/// (left, right) of the rows' column, logical px, in a window `cw` wide.
+fn column(cw: i32) -> (i32, i32) {
+    let (l, r) = (side_w(cw) + 28, cw - 28);
+    if r - l > CONTENT_MAX {
+        let pad = (r - l - CONTENT_MAX) / 2;
+        (l + pad, r - pad)
+    } else {
+        (l, r)
+    }
+}
+
+/// A row of choices puts its chips on a second line when its label, the chips and the padding don't fit in `width`.
+fn wraps(label_w: i32, chips_w: i32, width: i32) -> bool {
+    label_w + chips_w + 48 > width
+}
+
+/// Each row's (top, height) under TOP, from the heights.
+fn tops(heights: &[i32]) -> Vec<(i32, i32)> {
+    let mut y = 0;
+    heights
+        .iter()
+        .map(|&h| {
+            let t = (y, h);
+            y += h;
+            t
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Side(usize),
     Row(usize),
     Chip(usize, usize),
+    Full, // the full-screen button at the top right
 }
 
 enum Kind {
@@ -84,6 +122,8 @@ thread_local! {
     static SCROLL: Cell<i32> = const { Cell::new(0) }; // logical px
     static ARMED: Cell<bool> = const { Cell::new(false) }; // a confirm row was clicked once
     static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
+    static TOPS: RefCell<Vec<(i32, i32)>> = const { RefCell::new(Vec::new()) }; // the rows' (top, height) at the last paint
+    static FULL: Cell<Option<(WINDOWPLACEMENT, isize)>> = const { Cell::new(None) }; // full screen: where and how the window was
 }
 
 fn title() -> &'static str {
@@ -380,7 +420,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Кнопка сна", "Sleep button", ja: "スリープ ボタン", pt: "Botão de suspender", zh: "睡眠按钮", es: "Botón de suspender", de: "Energiesparen-Schaltfläche", fr: "Bouton Veille"), crate::opt(Opt::NoPillSleep) == 0, tb(|| flip(Opt::NoPillSleep))),
                 toggle(t!("Кнопка гибернации", "Hibernate button", ja: "休止状態ボタン", pt: "Botão de hibernar", zh: "休眠按钮", es: "Botón de hibernar", de: "Ruhezustand-Schaltfläche", fr: "Bouton Veille prolongée"), crate::opt(Opt::NoPillHibernate) == 0, tb(|| flip(Opt::NoPillHibernate)))
                     .hint(if crate::hibernate_available() { String::new() } else { t!("гибернация выключена в Windows", "hibernation is off in Windows", ja: "Windows で休止状態がオフです").to_string() }),
-                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
                 toggle(t!("Пуск плиткой, как в Windows 11", "Start as a grid, like Windows 11", ja: "スタートをグリッド表示 (Windows 11 風)", pt: "Iniciar em grade, como no Windows 11", zh: "开始菜单网格布局，如同 Windows 11"), crate::opt(Opt::StartGrid) != 0, tb(|| flip(Opt::StartGrid))),
                 toggle(t!("Число непрочитанных у Discord", "Discord's unread count", ja: "Discord の未読数", pt: "Contagem de não lidas do Discord", zh: "Discord 未读数"), crate::opt(Opt::NoDiscordCount) == 0, tb(|| flip(Opt::NoDiscordCount))),
                 toggle(t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드"), crate::opt(Opt::Keyboard) != 0, tb(|| flip(Opt::Keyboard))),
@@ -389,6 +428,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 // this window stays one right click on the bar away
                 toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮", es: "Engranaje de configuración", de: "Zahnrad für Einstellungen", fr: "Engrenage des paramètres", tr: "Ayar dişlisi", tw: "設定齒輪圖示", ko: "설정 톱니바퀴"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开", es: "también con clic derecho en la barra", de: "auch per Rechtsklick auf die Leiste", fr: "également par clic droit sur la barre", tr: "çubuğun sağ tık menüsünde de var", tw: "在工作列上按右鍵也可開啟", ko: "작업 표시줄을 우클릭해도 열 수 있습니다")),
                 head(t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始菜单", es: "Inicio", de: "Start", fr: "Démarrer")),
+                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
                 choice(t!("Столбцы плиток", "Tile columns", ja: "タイルの列", pt: "Colunas de blocos", zh: "磁贴列数", es: "Columnas de mosaicos", de: "Kachelspalten", fr: "Colonnes de vignettes"),
                     &[(4u32, "4".to_string()), (5, "5".to_string()), (0, "6".to_string()), (7, "7".to_string()), (8, "8".to_string()), (9, "9".to_string()), (10, "10".to_string()), (12, "12".to_string())],
                     crate::opt(Opt::StartCols), |v| crate::set_opt(Opt::StartCols, v)),
@@ -541,15 +581,39 @@ fn step(live: &[bool], from: Option<usize>, down: bool) -> Option<usize> {
     }
 }
 
-/// How far `n` rows can scroll in a content area `h` logical px high.
-fn max_scroll(n: usize, h: i32) -> i32 {
-    (TOP + ROW * n as i32 + 24 - h).max(0)
+/// How far rows laid out as `tops` can scroll in a content area `h` logical px high.
+fn max_scroll(tops: &[(i32, i32)], h: i32) -> i32 {
+    let total = tops.last().map_or(0, |&(t, rh)| t + rh);
+    (TOP + total + 24 - h).max(0)
 }
 
-/// The scroll that shows row `i` whole, moving as little as possible from `now`.
-fn keep_visible(now: i32, i: usize, h: i32) -> i32 {
-    let (t, b) = (ROW * i as i32, TOP + ROW * (i as i32 + 1) + 12);
+/// The scroll that shows a row at `(top, height)` whole, moving as little as possible from `now`.
+fn keep_visible(now: i32, row: (i32, i32), h: i32) -> i32 {
+    let (t, b) = (row.0, TOP + row.0 + row.1 + 12);
     now.min(t).max(b - h)
+}
+
+/// Full screen on the window's monitor, or back to where it was (F11, Esc, or the button at the top right).
+unsafe fn toggle_full(h: HWND) {
+    if let Some((wp, style)) = FULL.take() {
+        SetWindowLongPtrW(h, GWL_STYLE, style);
+        SetWindowPlacement(h, &wp);
+        SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        frame(h);
+    } else {
+        let mut wp: WINDOWPLACEMENT = zeroed();
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(h, &mut wp);
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let m = mi.rcMonitor;
+        SetWindowLongPtrW(h, GWL_STYLE, (style & !(WS_OVERLAPPEDWINDOW as isize)) | WS_POPUP as isize | WS_VISIBLE as isize);
+        SetWindowPos(h, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        FULL.set(Some((wp, style)));
+    }
+    InvalidateRect(h, null(), 0);
 }
 
 /// Opens the window, or brings the open one to the front.
@@ -581,7 +645,7 @@ pub(crate) unsafe fn bar_settings() {
     let a = mi.rcWork;
     let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
     SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None);
-    let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
+    let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
     if h.is_null() {
         return;
     }
@@ -640,10 +704,12 @@ unsafe fn key(h: HWND, vk: u16) {
     FOCUS.set(FOCUS.get().filter(|&i| i < live.len())); // a deleted template took its row away
     KEYS.set(true);
     match vk {
+        VK_ESCAPE if FULL.get().is_some() => toggle_full(h), // Esc leaves full screen first
         VK_ESCAPE => {
             DestroyWindow(h);
             return;
         }
+        VK_F11 => toggle_full(h),
         VK_TAB => IN_SIDE.set(!IN_SIDE.get()),
         VK_UP | VK_DOWN if IN_SIDE.get() => goto(h, if vk == VK_UP { SEC.get().saturating_sub(1) } else { (SEC.get() + 1).min(n - 1) }),
         VK_RIGHT | VK_RETURN if IN_SIDE.get() => IN_SIDE.set(false),
@@ -676,7 +742,8 @@ unsafe fn key(h: HWND, vk: u16) {
     if !IN_SIDE.get() {
         FOCUS.set(FOCUS.get().or_else(|| step(&live, None, true)));
         if let Some(i) = FOCUS.get() {
-            SCROLL.set(keep_visible(SCROLL.get(), i, content_h(h)));
+            let row = TOPS.with_borrow(|t| t.get(i).copied()).unwrap_or((ROW * i as i32, ROW));
+            SCROLL.set(keep_visible(SCROLL.get(), row, content_h(h)));
         }
     }
     InvalidateRect(h, null(), 0);
@@ -718,15 +785,18 @@ unsafe fn paint(h: HWND) {
         fill(dc, RECT { left: r.left + sc(2), top: r.top + sc(2), right: r.right - sc(2), bottom: r.bottom - sc(2) }, card, rad - sc(4));
     };
     let mut hits = Vec::new();
+    let lw = (cw as f32 / SCALE.get()) as i32; // the window's width in logical px
+    let sw = side_w(lw);
+    let rail = sw < SIDE_W;
     fill(dc, cr, p.bg, 0);
-    winrust_common::style::backdrop(dc, RECT { left: sc(SIDE_W), ..cr }, SCALE.get());
-    fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
-    fill(dc, RECT { left: sc(SIDE_W), right: sc(SIDE_W) + 1, ..cr }, line, 0);
+    winrust_common::style::backdrop(dc, RECT { left: sc(sw), ..cr }, SCALE.get());
+    fill(dc, RECT { right: sc(sw), ..cr }, side, 0);
+    fill(dc, RECT { left: sc(sw), right: sc(sw) + 1, ..cr }, line, 0);
 
     // the section list
     let secs = sections();
     for (i, (glyph, name, _)) in secs.iter().enumerate() {
-        let r = RECT { left: sc(10), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(SIDE_W - 10), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
+        let r = RECT { left: sc(if rail { 6 } else { 10 }), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(sw - if rail { 6 } else { 10 }), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
         let sel = i == SEC.get();
         if sel || hov == Some(Hit::Side(i)) {
             fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, rr(16));
@@ -738,25 +808,58 @@ unsafe fn paint(h: HWND) {
             fill(dc, RECT { top: r.bottom - sc(2), ..r }, p.accent, 0);
         }
         SelectObject(dc, f_glyph);
-        text(dc, glyph, RECT { left: r.left + sc(12), right: r.left + sc(36), ..r }, if sel { p.accent } else { p.dim }, DT_CENTER);
+        // a narrow window keeps only the icons; the section's name is still the title on the right
+        let g = if rail { r } else { RECT { left: r.left + sc(12), right: r.left + sc(36), ..r } };
+        text(dc, glyph, g, if sel { p.accent } else { p.dim }, DT_CENTER);
         SelectObject(dc, f_body);
-        text(dc, name, RECT { left: r.left + sc(46), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
+        if !rail {
+            text(dc, name, RECT { left: r.left + sc(46), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
+        }
         hits.push((r, Hit::Side(i)));
     }
 
     // the chosen section
-    let (cl, crt) = (sc(SIDE_W + 28), cw - sc(28));
+    let (cl, crt) = {
+        let (l, r) = column(lw);
+        (sc(l), sc(r))
+    };
     let (_, name, sub) = secs[SEC.get().min(secs.len() - 1)];
+    // full screen, at the top right of the column
+    let full = FULL.get().is_some();
+    let fb = RECT { left: crt - sc(36), top: sc(14), right: crt, bottom: sc(46) };
+    if hov == Some(Hit::Full) {
+        fill(dc, fb, mix(p.bg, p.text, 0.08), rr(10));
+    }
+    SelectObject(dc, f_glyph);
+    text(dc, if full { "\u{E73F}" } else { "\u{E740}" }, fb, if hov == Some(Hit::Full) { p.text } else { p.dim }, DT_CENTER);
+    hits.push((fb, Hit::Full));
     SelectObject(dc, f_title);
-    text(dc, name, RECT { left: cl, top: sc(14), right: crt, bottom: sc(48) }, p.text, DT_LEFT);
+    text(dc, name, RECT { left: cl, top: sc(14), right: fb.left - sc(8), bottom: sc(48) }, p.text, DT_LEFT);
     SelectObject(dc, f_small);
     text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
     let rs = rows(SEC.get());
-    let scroll = SCROLL.get().min(max_scroll(rs.len(), (ch as f32 / SCALE.get()) as i32));
+    // a row of choices that does not fit on one line gets its chips on a second one
+    let chips_w = |opts: &[String]| -> i32 {
+        opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).sum::<i32>() + sc(4) * (opts.len() as i32 - 1).max(0)
+    };
+    let logical = |v: i32| (v as f32 / SCALE.get()) as i32;
+    let heights: Vec<i32> = rs
+        .iter()
+        .map(|r| match &r.kind {
+            Kind::Choice(opts, _) => {
+                let label = text_size(dc, f_body, &r.label).0 + if r.swatch.is_some() { sc(30) } else { 0 };
+                if wraps(logical(label), logical(chips_w(opts)), logical(crt - cl)) { 2 * ROW } else { ROW }
+            }
+            _ => ROW,
+        })
+        .collect();
+    let row_tops = tops(&heights);
+    let scroll = SCROLL.get().min(max_scroll(&row_tops, logical(ch)));
     SCROLL.set(scroll);
     let saved = SaveDC(dc);
-    IntersectClipRect(dc, sc(SIDE_W) + 1, sc(TOP - 8), cw, ch);
-    let y_of = |i: usize| sc(TOP + ROW * i as i32 - scroll);
+    IntersectClipRect(dc, sc(sw) + 1, sc(TOP - 8), cw, ch);
+    let end = row_tops.last().map_or(0, |&(t, rh)| t + rh);
+    let y_of = |i: usize| sc(TOP + row_tops.get(i).map_or(end, |r| r.0) - scroll);
     // one card behind each run of rows between captions
     let mut i = 0;
     while i < rs.len() {
@@ -794,7 +897,9 @@ unsafe fn paint(h: HWND) {
             fill(dc, if focused { RECT { left: inner.left + sc(2), top: inner.top + sc(2), right: inner.right - sc(2), bottom: inner.bottom - sc(2) } } else { inner }, hover_c, rr(10));
         }
         let (mut lx, mut rx) = (rc.left + sc(16), rc.right - sc(16));
-        let cy = (rc.top + rc.bottom) / 2;
+        let tall = heights[i] > ROW;
+        let lr = if tall { RECT { bottom: rc.top + sc(ROW), ..rc } } else { rc }; // the label's line
+        let cy = (lr.top + lr.bottom) / 2;
         hits.push((rc, Hit::Row(i))); // first: hit() takes the last match, so the chips below win over their row
         if let Some(c) = r.swatch {
             let d = sc(9);
@@ -826,10 +931,12 @@ unsafe fn paint(h: HWND) {
             Kind::Choice(opts, cur) => {
                 SelectObject(dc, f_small);
                 let ws: Vec<i32> = opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).collect();
-                let mut x = rx - ws.iter().sum::<i32>() - sc(4) * (ws.len() as i32 - 1).max(0);
+                // on one line the chips sit at the right end; a tall row has them on its second line, from the left
+                let mut x = if tall { lx } else { rx - ws.iter().sum::<i32>() - sc(4) * (ws.len() as i32 - 1).max(0) };
                 let pill = sc(28);
+                let ccy = if tall { rc.top + sc(ROW) + sc(ROW - 8) / 2 } else { cy };
                 for (k, o) in opts.iter().enumerate() {
-                    let pr = RECT { left: x, top: cy - pill / 2, right: x + ws[k], bottom: cy - pill / 2 + pill };
+                    let pr = RECT { left: x, top: ccy - pill / 2, right: x + ws[k], bottom: ccy - pill / 2 + pill };
                     let on = *cur == Some(k);
                     let bg = if on { p.accent } else if hov == Some(Hit::Chip(i, k)) { mix(card, p.text, 0.12) } else { mix(card, p.text, 0.06) };
                     fill(dc, pr, bg, rr(14));
@@ -837,7 +944,9 @@ unsafe fn paint(h: HWND) {
                     hits.push((pr, Hit::Chip(i, k)));
                     x += ws[k] + sc(4);
                 }
-                rx -= ws.iter().sum::<i32>() + sc(4) * opts.len() as i32 + sc(12);
+                if !tall {
+                    rx -= ws.iter().sum::<i32>() + sc(4) * opts.len() as i32 + sc(12);
+                }
             }
             Kind::Action => {
                 SelectObject(dc, f_glyph);
@@ -852,15 +961,16 @@ unsafe fn paint(h: HWND) {
         if !hint.is_empty() {
             SelectObject(dc, f_small);
             hint_w = text_size(dc, f_small, hint).0.min((rx - lx) / 2);
-            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..rc }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
+            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..lr }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
             hint_w += sc(12);
         }
         SelectObject(dc, f_body);
-        text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..rc }, label_c, DT_LEFT);
+        text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..lr }, label_c, DT_LEFT);
     }
     RestoreDC(dc, saved);
+    TOPS.set(row_tops);
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks
-    hits.retain(|(r, h)| matches!(h, Hit::Side(_)) || r.bottom > top);
+    hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Full) || r.bottom > top);
     HITS.set(hits);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
@@ -913,6 +1023,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     IN_SIDE.set(false); FOCUS.set(Some(i));
                     activate(h, i, Some(k));
                 }
+                Some(Hit::Full) => toggle_full(h),
                 None => {}
             }
         }
@@ -925,6 +1036,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_KEYDOWN => key(h, wp as u16),
         WM_DESTROY => {
             WIN.set(null_mut());
+            FULL.set(None);
             HITS.set(Vec::new());
         }
         m if m == i18n::style::msg() => {
@@ -955,12 +1067,17 @@ mod tests {
 
     #[test]
     fn scrolling_keeps_the_focused_row_in_view() {
-        assert_eq!(max_scroll(3, 600), 0);
-        assert_eq!(max_scroll(20, 600), TOP + ROW * 20 + 24 - 600);
-        assert_eq!(keep_visible(0, 2, 600), 0); // already in view
-        let s = keep_visible(0, 19, 600);
+        let t = tops(&[ROW; 20]);
+        assert_eq!(max_scroll(&t[..3], 600), 0);
+        assert_eq!(max_scroll(&t, 600), TOP + ROW * 20 + 24 - 600);
+        assert_eq!(keep_visible(0, t[2], 600), 0); // already in view
+        let s = keep_visible(0, t[19], 600);
         assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
-        assert_eq!(keep_visible(s, 0, 600), 0); // and back up for the first row
+        assert_eq!(keep_visible(s, t[0], 600), 0); // and back up for the first row
+        // a tall row pushes the rest down
+        let t = tops(&[ROW, 2 * ROW, ROW]);
+        assert_eq!(t, [(0, ROW), (ROW, 2 * ROW), (3 * ROW, ROW)]);
+        assert_eq!(max_scroll(&t, 100), TOP + 4 * ROW + 24 - 100);
     }
 
     #[test]
@@ -983,5 +1100,18 @@ mod tests {
         for s in 0..sections().len() {
             assert!(unsafe { rows(s) }.iter().any(Row::live), "section {s} has nothing to change");
         }
+    }
+
+    #[test]
+    fn rows_wrap_only_when_narrow_and_the_column_stays_readable() {
+        assert!(!wraps(110, 400, 800), "wide: label and chips on one line");
+        assert!(wraps(110, 400, 500), "narrow: chips under the label");
+        assert_eq!(side_w(700), RAIL_W);
+        assert_eq!(side_w(900), SIDE_W);
+        let (l, r) = column(2560);
+        assert_eq!(r - l, CONTENT_MAX, "full screen: a centred column");
+        assert_eq!(l - (SIDE_W + 28), 2560 - 28 - r);
+        let (l, r) = column(840);
+        assert_eq!((l, r), (SIDE_W + 28, 840 - 28));
     }
 }
