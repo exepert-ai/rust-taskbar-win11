@@ -244,8 +244,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim }
-pub(crate) const OPTS: [(Opt, &str); 47] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide }
+pub(crate) const OPTS: [(Opt, &str); 48] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -258,7 +258,7 @@ pub(crate) const OPTS: [(Opt, &str); 47] = [
     (Opt::NoToasts, "topbar-no-toasts.txt"),
     (Opt::CpuWidget, "topbar-widget-cpu.txt"),
     (Opt::MemWidget, "topbar-widget-memory.txt"),
-    (Opt::NoStore, "topbar-no-store.txt"),
+    (Opt::StartStore, "topbar-start-store.txt"), // 1: the Mod store banner in Start (hidden without the file)
     (Opt::NoAltHover, "topbar-no-alttab-hover.txt"),
     (Opt::ClickPreview, "topbar-click-preview.txt"),
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
@@ -293,6 +293,7 @@ pub(crate) const OPTS: [(Opt, &str); 47] = [
     (Opt::StartNoLabels, "topbar-start-no-labels.txt"), // 1: tiles without their names (sections)
     (Opt::StartIconSize, "topbar-start-icon-size.txt"), // 0 normal, 1 small, 2 large icons in tiles (sections)
     (Opt::StartNoAnim, "topbar-start-no-anim.txt"), // 1: no Start animations (also off when Windows has them off)
+    (Opt::SettingsSide, "topbar-settings-side.txt"), // Bar settings' section list: 0 default, 1 icons only, else px
 ];
 
 thread_local! {

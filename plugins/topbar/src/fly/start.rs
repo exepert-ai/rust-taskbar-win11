@@ -61,7 +61,7 @@ pub(super) struct StartLayout {
 
 /// Top of Start's single scrollable viewport under the search bar (and optional store banner) (#352).
 pub(super) fn list_y() -> i32 {
-    if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 }
+    if crate::opt(crate::Opt::StartStore) == 0 { 66 } else { 128 }
 }
 
 /// Start's height in logical px: 640, less when that does not fit next to the bar. On 1600x1200 at 175 % (or a bigger

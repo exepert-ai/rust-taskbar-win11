@@ -547,7 +547,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } => {}
                 }
             }
-            if crate::opt(crate::Opt::NoStore) == 0 {
+            if crate::opt(crate::Opt::StartStore) != 0 {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
             let keys = footer_power();

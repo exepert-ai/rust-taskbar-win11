@@ -5,23 +5,58 @@ use super::*;
 use std::rc::Rc;
 
 const CLASS: &str = "WinRustBarSettings"; // fg_covers() never takes it for a fullscreen app
-const SIDE_W: i32 = 220; // the section list, logical px
+const SIDE_W: i32 = 248; // the section list, logical px, unless the user drags its edge (every English name fits)
+const SIDE_MIN: i32 = 140; // narrowest list with names; dragging under RAIL_SNAP folds it to the rail
+const SIDE_MAX: i32 = 420;
+const RAIL_SNAP: i32 = 110;
+const CONTENT_MIN: i32 = 480; // the rows never get narrower: the list folds to the rail first
 const NAV_TOP: i32 = 12;
 const NAV_H: i32 = 40;
 const TOP: i32 = 76; // the first row under the section title
 const ROW: i32 = 44;
 const RAIL_W: i32 = 56; // the section list as icons only, on a narrow window
-const RAIL_BELOW: i32 = 760; // logical width under which the list becomes that rail
 const CONTENT_MAX: i32 = 960; // the rows' column never gets wider; a wide or full-screen window centres it
 
-/// Width of the section list in a window `cw` logical px wide.
-fn side_w(cw: i32) -> i32 {
-    if cw < RAIL_BELOW { RAIL_W } else { SIDE_W }
+/// The width the user gave the section list (dragging its edge, live while they drag), or the default; RAIL_W: icons.
+fn want_side() -> i32 {
+    if let Some(w) = SPLIT.get() {
+        return w;
+    }
+    match crate::opt(Opt::SettingsSide) {
+        0 => SIDE_W,
+        1 => RAIL_W,
+        v => (v as i32).clamp(SIDE_MIN, SIDE_MAX),
+    }
 }
 
-/// (left, right) of the rows' column, logical px, in a window `cw` wide.
-fn column(cw: i32) -> (i32, i32) {
-    let (l, r) = (side_w(cw) + 28, cw - 28);
+/// Width of the section list in a window `cw` logical px wide when the user wants it `want` wide: the icon rail when
+/// they folded it, or when the rows would get narrower than CONTENT_MIN.
+fn side_for(cw: i32, want: i32) -> i32 {
+    if want <= RAIL_W || cw - want < CONTENT_MIN { RAIL_W } else { want }
+}
+
+fn side_w(cw: i32) -> i32 {
+    side_for(cw, want_side())
+}
+
+/// Where a drag of the list's edge to logical `x` leaves it in a window `cw` wide: folded under RAIL_SNAP, otherwise
+/// between SIDE_MIN and SIDE_MAX with CONTENT_MIN left for the rows.
+fn split_to(x: i32, cw: i32) -> i32 {
+    if x < RAIL_SNAP { RAIL_W } else { x.clamp(SIDE_MIN, SIDE_MAX.min(cw - CONTENT_MIN).max(SIDE_MIN)) }
+}
+
+/// The SettingsSide value that keeps the width `w`.
+fn side_value(w: i32) -> u32 {
+    match w {
+        w if w <= RAIL_W => 1,
+        SIDE_W => 0,
+        w => w as u32,
+    }
+}
+
+/// (left, right) of the rows' column, logical px, in a window `cw` wide with a section list `sw` wide.
+fn column(cw: i32, sw: i32) -> (i32, i32) {
+    let (l, r) = (sw + 28, cw - 28);
     if r - l > CONTENT_MAX {
         let pad = (r - l - CONTENT_MAX) / 2;
         (l + pad, r - pad)
@@ -54,6 +89,7 @@ enum Hit {
     Row(usize),
     Chip(usize, usize),
     Full, // the full-screen button at the top right
+    Split, // the edge between the section list and the rows: drag it to resize the list
 }
 
 enum Kind {
@@ -124,6 +160,8 @@ thread_local! {
     static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
     static TOPS: RefCell<Vec<(i32, i32)>> = const { RefCell::new(Vec::new()) }; // the rows' (top, height) at the last paint
     static FULL: Cell<Option<(WINDOWPLACEMENT, isize)>> = const { Cell::new(None) }; // full screen: where and how the window was
+    static SPLIT: Cell<Option<i32>> = const { Cell::new(None) }; // the section list's width while its edge is dragged
+    static SPLIT_DOWN: Cell<u32> = const { Cell::new(0) }; // when the edge was last pressed (a second press soon resets it)
 }
 
 fn title() -> &'static str {
@@ -428,7 +466,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 // this window stays one right click on the bar away
                 toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮", es: "Engranaje de configuración", de: "Zahnrad für Einstellungen", fr: "Engrenage des paramètres", tr: "Ayar dişlisi", tw: "設定齒輪圖示", ko: "설정 톱니바퀴"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开", es: "también con clic derecho en la barra", de: "auch per Rechtsklick auf die Leiste", fr: "également par clic droit sur la barre", tr: "çubuğun sağ tık menüsünde de var", tw: "在工作列上按右鍵也可開啟", ko: "작업 표시줄을 우클릭해도 열 수 있습니다")),
                 head(t!("Пуск", "Start", ja: "スタート", pt: "Iniciar", zh: "开始菜单", es: "Inicio", de: "Start", fr: "Démarrer")),
-                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
+                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅", es: "Banner de la tienda de mods en Inicio", de: "Mod-Store-Banner im Start", fr: "Bannière de la boutique de mods dans Démarrer", tr: "Başlat'ta mod mağazası afişi", tw: "「開始」功能表中的模組商店橫幅", ko: "시작 메뉴의 모드 스토어 배너"), crate::opt(Opt::StartStore) != 0, tb(|| flip(Opt::StartStore))),
                 choice(t!("Столбцы плиток", "Tile columns", ja: "タイルの列", pt: "Colunas de blocos", zh: "磁贴列数", es: "Columnas de mosaicos", de: "Kachelspalten", fr: "Colonnes de vignettes"),
                     &[(4u32, "4".to_string()), (5, "5".to_string()), (0, "6".to_string()), (7, "7".to_string()), (8, "8".to_string()), (9, "9".to_string()), (10, "10".to_string()), (12, "12".to_string())],
                     crate::opt(Opt::StartCols), |v| crate::set_opt(Opt::StartCols, v)),
@@ -440,9 +478,9 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::opt(Opt::StartHeight), |v| crate::set_opt(Opt::StartHeight, v)),
                 choice(t!("Группы закреплённых", "Pinned groups", ja: "ピン留めのグループ", pt: "Grupos fixados", zh: "固定分组", es: "Grupos anclados", de: "Angeheftete Gruppen", fr: "Groupes épinglés"),
                     &[(0u32, t!("Папки", "Folders", ja: "フォルダー").to_string()), (1, t!("Разделы с заголовком", "Sections with a heading", ja: "見出し付きのセクション").to_string())],
-                    crate::opt(Opt::StartGroupStyle), |v| crate::set_opt(Opt::StartGroupStyle, v)),
-                choice(t!("Плиток в ряду группы", "Tiles per group row", ja: "グループの 1 行のタイル数", pt: "Blocos por linha do grupo", zh: "每组每行磁贴数", es: "Mosaicos por fila de grupo", de: "Kacheln pro Gruppenzeile", fr: "Vignettes par ligne de groupe"),
-                    &[(3u32, "3".to_string()), (0, "4".to_string()), (5, "5".to_string()), (6, "6".to_string())],
+                    crate::opt(Opt::StartGroupStyle), |v| crate::set_opt(Opt::StartGroupStyle, v)),
+                choice(t!("Плиток в ряду группы", "Tiles per group row", ja: "グループの 1 行のタイル数", pt: "Blocos por linha do grupo", zh: "每组每行磁贴数", es: "Mosaicos por fila de grupo", de: "Kacheln pro Gruppenzeile", fr: "Vignettes par ligne de groupe"),
+                    &[(3u32, "3".to_string()), (0, "4".to_string()), (5, "5".to_string()), (6, "6".to_string())],
                     crate::opt(Opt::StartGroupTiles), |v| crate::set_opt(Opt::StartGroupTiles, v)),
                 choice(t!("Отступы", "Spacing", ja: "間隔", pt: "Espaçamento", zh: "间距", es: "Espaciado", de: "Abstände", fr: "Espacement"),
                     &[(1u32, t!("Плотно", "Compact", ja: "狭い").to_string()), (0, t!("Удобно", "Comfortable", ja: "標準").to_string()), (2, t!("Свободно", "Spacious", ja: "広い").to_string())],
@@ -680,6 +718,13 @@ unsafe fn frame(h: HWND) {
     set(33, if style().square() { 1 } else { 2 });
 }
 
+/// The client width in px.
+unsafe fn client_w(h: HWND) -> i32 {
+    let mut rc: RECT = zeroed();
+    GetClientRect(h, &mut rc);
+    rc.right
+}
+
 /// The content height in logical px.
 unsafe fn content_h(h: HWND) -> i32 {
     let mut rc: RECT = zeroed();
@@ -725,6 +770,12 @@ unsafe fn key(h: HWND, vk: u16) {
         }
         VK_F11 => toggle_full(h),
         VK_TAB => IN_SIDE.set(!IN_SIDE.get()),
+        VK_LEFT | VK_RIGHT if IN_SIDE.get() && GetKeyState(VK_CONTROL as i32) < 0 => {
+            let lw = (client_w(h) as f32 / SCALE.get()) as i32;
+            let now = side_w(lw);
+            let to = if vk == VK_RIGHT { if now <= RAIL_W { SIDE_MIN } else { split_to(now + 20, lw) } } else { split_to(now - 20, lw).min(if now <= SIDE_MIN { RAIL_W } else { SIDE_MAX }) };
+            crate::set_opt(Opt::SettingsSide, side_value(to));
+        }
         VK_UP | VK_DOWN if IN_SIDE.get() => goto(h, if vk == VK_UP { SEC.get().saturating_sub(1) } else { (SEC.get() + 1).min(n - 1) }),
         VK_RIGHT | VK_RETURN if IN_SIDE.get() => IN_SIDE.set(false),
         VK_UP | VK_DOWN | VK_HOME | VK_END if !IN_SIDE.get() => {
@@ -801,7 +852,8 @@ unsafe fn paint(h: HWND) {
     let mut hits = Vec::new();
     let lw = (cw as f32 / SCALE.get()) as i32; // the window's width in logical px
     let sw = side_w(lw);
-    let rail = sw < SIDE_W;
+    let rail = sw <= RAIL_W;
+    let mut tip: Option<(RECT, &str)> = None; // a name the list cannot show whole, beside the hovered section
     fill(dc, cr, p.bg, 0);
     winrust_common::style::backdrop(dc, RECT { left: sc(sw), ..cr }, SCALE.get());
     fill(dc, RECT { right: sc(sw), ..cr }, side, 0);
@@ -829,12 +881,21 @@ unsafe fn paint(h: HWND) {
         if !rail {
             text(dc, name, RECT { left: r.left + sc(46), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
         }
+        if hov == Some(Hit::Side(i)) && SPLIT.get().is_none() && (rail || text_size(dc, f_body, name).0 > r.right - r.left - sc(52)) {
+            tip = Some((r, name));
+        }
         hits.push((r, Hit::Side(i)));
     }
+    // the list's edge: a line that lights up under the pointer and while dragged
+    let split_on = SPLIT.get().is_some() || hov == Some(Hit::Split);
+    if split_on {
+        fill(dc, RECT { left: sc(sw) - 1, right: sc(sw) + 1, ..cr }, p.accent, 0);
+    }
+    hits.push((RECT { left: sc(sw) - sc(4), right: sc(sw) + sc(4), ..cr }, Hit::Split));
 
     // the chosen section
     let (cl, crt) = {
-        let (l, r) = column(lw);
+        let (l, r) = column(lw, sw);
         (sc(l), sc(r))
     };
     let (_, name, sub) = secs[SEC.get().min(secs.len() - 1)];
@@ -983,8 +1044,17 @@ unsafe fn paint(h: HWND) {
     }
     RestoreDC(dc, saved);
     TOPS.set(row_tops);
+    // the full name of a section the list cuts short (or shows as an icon), in a bubble beside it
+    if let Some((r, name)) = tip {
+        SelectObject(dc, f_body);
+        let (tw, _) = text_size(dc, f_body, name);
+        let b = RECT { left: r.right + sc(10), top: r.top + sc(4), right: r.right + sc(10) + tw + sc(24), bottom: r.bottom - sc(4) };
+        fill(dc, b, line, rr(10));
+        fill(dc, RECT { left: b.left + 1, top: b.top + 1, right: b.right - 1, bottom: b.bottom - 1 }, mix(card, p.text, 0.08), rr(10));
+        text(dc, name, b, p.text, DT_CENTER);
+    }
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks
-    hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Full) || r.bottom > top);
+    hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Full | Hit::Split) || r.bottom > top);
     HITS.set(hits);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
@@ -1008,6 +1078,36 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp as *mut MINMAXINFO);
             mm.ptMinTrackSize = POINT { x: sc(620), y: sc(420) };
+        }
+        WM_SETCURSOR if wp as HWND == h && (lp & 0xFFFF) as u32 == HTCLIENT => {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            ScreenToClient(h, &mut pt);
+            if SPLIT.get().is_some() || hit(pt.x, pt.y) == Some(Hit::Split) {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                return 1;
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        }
+        WM_MOUSEMOVE if SPLIT.get().is_some() => {
+            let lw = (client_w(h) as f32 / SCALE.get()) as i32;
+            let to = split_to((x as f32 / SCALE.get()) as i32, lw);
+            if SPLIT.replace(Some(to)) != Some(to) {
+                InvalidateRect(h, null(), 0);
+            }
+        }
+        WM_LBUTTONUP if SPLIT.get().is_some() => {
+            if let Some(w) = SPLIT.take() {
+                crate::set_opt(Opt::SettingsSide, side_value(w));
+            }
+            ReleaseCapture();
+            InvalidateRect(h, null(), 0);
+        }
+        WM_CAPTURECHANGED => {
+            if let Some(w) = SPLIT.take() {
+                crate::set_opt(Opt::SettingsSide, side_value(w));
+                InvalidateRect(h, null(), 0);
+            }
         }
         WM_MOUSEMOVE => {
             let mut te = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -1038,6 +1138,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     activate(h, i, Some(k));
                 }
                 Some(Hit::Full) => toggle_full(h),
+                Some(Hit::Split) => {
+                    // a second press on the edge soon after the first puts the list back to its usual width
+                    let now = windows_sys::Win32::System::SystemInformation::GetTickCount();
+                    if now.wrapping_sub(SPLIT_DOWN.replace(now)) <= GetDoubleClickTime() {
+                        crate::set_opt(Opt::SettingsSide, 0);
+                        SPLIT_DOWN.set(0);
+                    } else {
+                        let lw = (client_w(h) as f32 / SCALE.get()) as i32;
+                        SPLIT.set(Some(side_w(lw)));
+                        SetCapture(h);
+                    }
+                    InvalidateRect(h, null(), 0);
+                }
                 None => {}
             }
         }
@@ -1120,12 +1233,27 @@ mod tests {
     fn rows_wrap_only_when_narrow_and_the_column_stays_readable() {
         assert!(!wraps(110, 400, 800), "wide: label and chips on one line");
         assert!(wraps(110, 400, 500), "narrow: chips under the label");
-        assert_eq!(side_w(700), RAIL_W);
-        assert_eq!(side_w(900), SIDE_W);
-        let (l, r) = column(2560);
+        assert_eq!(side_for(700, SIDE_W), RAIL_W, "a narrow window folds the list to icons");
+        assert_eq!(side_for(900, SIDE_W), SIDE_W);
+        let (l, r) = column(2560, SIDE_W);
         assert_eq!(r - l, CONTENT_MAX, "full screen: a centred column");
         assert_eq!(l - (SIDE_W + 28), 2560 - 28 - r);
-        let (l, r) = column(840);
+        let (l, r) = column(840, SIDE_W);
         assert_eq!((l, r), (SIDE_W + 28, 840 - 28));
+    }
+
+    #[test]
+    fn the_section_list_resizes_and_folds() {
+        assert_eq!(side_for(1200, 320), 320, "the user's width");
+        assert_eq!(side_for(1200, RAIL_W), RAIL_W, "folded by the user");
+        assert_eq!(side_for(700, 320), RAIL_W, "the rows keep CONTENT_MIN: the list folds");
+        assert_eq!(split_to(60, 1200), RAIL_W, "dragged under RAIL_SNAP: folds");
+        assert_eq!(split_to(120, 1200), SIDE_MIN);
+        assert_eq!(split_to(300, 1200), 300);
+        assert_eq!(split_to(900, 1200), SIDE_MAX);
+        assert_eq!(split_to(400, 800), 800 - CONTENT_MIN, "never leaves the rows less than CONTENT_MIN");
+        assert_eq!(side_value(RAIL_W), 1);
+        assert_eq!(side_value(SIDE_W), 0, "the default writes no file");
+        assert_eq!(side_value(300), 300);
     }
 }
