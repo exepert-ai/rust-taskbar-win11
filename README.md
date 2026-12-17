@@ -38,7 +38,7 @@
 ### Pinned groups as sections
 
 - Pinned Groups (from [Lemxy/WinRust#669](https://github.com/Lemxy/WinRust/pull/669) by theguy000) are shown as sections: each group is a card with its heading, and the cards are laid out in columns so no space is left empty.
-- Drag apps between groups and drag whole groups to reorder them. Click a heading to fold or open its group; right-click it to fold or open them all.
+- Drag apps between groups (drop anywhere on a group's card) and drag whole groups to reorder them. Click a heading to fold or open its group.
 - Four tile sizes: **Small**, **Medium**, **Wide** and **Large** (right-click a tile). Pinned apps can be renamed.
 - The heading sits **inside the card** or **above it**, as in Start11.
 
@@ -47,6 +47,16 @@
 | ![Group headings inside their cards](docs/screenshots/heads-inside.webp) | ![Group headings above their cards](docs/screenshots/heads-above.webp) |
 
 <p align="center"><img src="docs/screenshots/fold.webp" alt="A group folds and opens again; the groups below move into the space" width="620"><br><sub>A group folds and opens again, and the cards around it move into the space.</sub></p>
+
+### Start's own right-click menu
+
+- Right-click an app, a group's heading or the empty space for a menu drawn in Start's own colours and fonts, with icons and submenus.
+- **An app:** Open, Run as administrator, Open file location, Pin to or Remove from Start, **Move to group** (each group with its colour, and Out of the group), Pin to group, Resize and Rename.
+- **A heading:** Collapse or Expand, Collapse all, Expand all, Rename group, and Colour (the palette's swatches, Theme colour, Custom colour).
+- **The empty space:** Collapse all, Expand all, All apps list, Icons on tiles, and Start settings.
+- **Keyboard:** Shift+F10 or the menu key opens it for the selected app; arrows, Enter and Esc work in it.
+
+<p align="center"><img src="docs/screenshots/start-menu.webp" alt="Start's right-click menu on Microsoft Edge, with Move to group open: each group with its colour dot, the current one checked" width="620"></p>
 
 ### Recently installed, in a column
 

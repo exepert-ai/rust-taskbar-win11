@@ -17,7 +17,7 @@ $appdata = Join-Path $Root 'AppData'
 $progdata = Join-Path $Root 'ProgramData'
 $menu = Join-Path $progdata 'Microsoft\Windows\Start Menu\Programs'
 $raw = Join-Path $Root 'raw'
-foreach ($d in $appdata, $progdata, $raw) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } }
+foreach ($d in @($appdata, $progdata) + @(if (-not $Only) { $raw })) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } } # -Only keeps the other renders
 New-Item -ItemType Directory -Force $appdata, (Join-Path $progdata 'WinRust'), $menu, $raw | Out-Null
 Set-Content $mark 'made by scripts\readme-shots.ps1'
 
@@ -94,7 +94,8 @@ $shots = @(
     @{ n = 'fonts-serif'; style = 'win11-dark'; fonts = 'headings=Georgia;20;700|apps=Georgia;14;400|text=Georgia;14;400'; o = @{ 'start-all-page' = 1 } },
     @{ n = 'fonts-mono'; style = 'win11-dark'; fonts = 'headings=Cascadia Code;17;700|apps=Cascadia Code;13;400|text=Cascadia Code;13;400'; o = @{ 'start-all-page' = 1 } },
     @{ n = 'lights'; style = 'win11-dark'; o = @{ 'start-rgb' = 1; 'start-rgb-speed' = 2; 'start-card-palette' = 1; 'start-all-page' = 1 }; clip = 'lights;61' },
-    @{ n = 'fold'; style = 'win11-dark'; o = @{ 'start-all-page' = 1 }; clip = 'fold;48' }
+    @{ n = 'fold'; style = 'win11-dark'; o = @{ 'start-all-page' = 1 }; clip = 'fold;48' },
+    @{ n = 'menu'; style = 'win11-dark'; clip = 'menu;2' }
 )
 # the bench runs with these in its environment; this session gets its own back afterwards
 $keep = @{}; foreach ($k in 'APPDATA', 'ProgramData', 'USERNAME') { $keep[$k] = [Environment]::GetEnvironmentVariable($k) }

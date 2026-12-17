@@ -61,6 +61,11 @@ for name, box in [
 ]:
     save(scaled(still(name).crop(box), 0.6), name)
 
+# Start's right-click menu on a tile, with Move to group open (the last of its frames: fully open)
+menu = sorted((raw / "menu").glob("frame-*.png"))
+if menu:
+    save(scaled(Image.open(menu[-1]).convert("RGB").crop((300, 200, 1240, 800)), 0.75), "start-menu")
+
 # the animations, 33 ms a frame (30 fps): RGB lighting going round the cards, and a group folding and opening again
 animation("rgb-lighting", frames("lights", (0, 195, 1240, 965), 0.6, 60), 33)
 animation("fold", frames("fold", (0, 0, 1240, 980), 0.55, 48), 33)
