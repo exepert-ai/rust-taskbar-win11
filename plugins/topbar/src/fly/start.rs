@@ -40,7 +40,9 @@ pub(super) enum StartNode {
     SectionHeader { text: &'static str, top: i32, bottom: i32 },
     LetterHeader { label: String, top: i32, bottom: i32 },
     /// A group's name over its apps (sections style); `item` is the group's index in `PinLayout.items`.
-    GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32 },
+    /// `top..bottom` is the heading's line; `end` is the bottom of the whole group (its card) as shown now, folding
+    /// included, and `folded` whether it is folded (or folding).
+    GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32, end: i32, folded: bool },
     /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`, `src` says where it sits.
     SectionTile { slot: usize, src: crate::start_pins::AppRef, size: TileSize, left: i32, top: i32, right: i32, bottom: i32 },
     /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
@@ -238,19 +240,173 @@ pub(super) const GROUP_HEAD_H: i32 = LETTER_H + 6;
 /// Space under a group before the next one in its column.
 pub(super) const GROUP_GAP: i32 = 10;
 
-/// Masonry: each group (by height, in order) goes into the column that is least tall so far; ties go left.
-/// Returns (column, top) per group, tops relative to where the groups start.
-pub(super) fn masonry(heights: &[i32], cols: usize) -> Vec<(usize, i32)> {
+/// Masonry: each group (by height, in order) goes into the column that is least tall so far; ties go left; `gap` px go
+/// under each group. Returns (column, top) per group, tops relative to where the groups start.
+pub(super) fn masonry(heights: &[i32], cols: usize, gap: i32) -> Vec<(usize, i32)> {
     let mut col_h = vec![0; cols.max(1)];
     heights
         .iter()
         .map(|&h| {
             let c = (0..col_h.len()).min_by_key(|&c| (col_h[c], c)).unwrap_or(0);
             let top = col_h[c];
-            col_h[c] += h + GROUP_GAP;
+            col_h[c] += h + gap;
             (c, top)
         })
         .collect()
+}
+
+/// How the sections style lays itself out (the bar's Start options), handed to `section_nodes`.
+pub(super) struct SecOpts<'a> {
+    pub(super) cols: usize,
+    pub(super) per_group: usize,
+    pub(super) gap: i32,    // under each group and under the loose pins
+    pub(super) pad: i32,    // inside a group's card; 0 without cards
+    pub(super) head_h: i32, // a heading's line
+    pub(super) size_of: &'a dyn Fn(&str) -> TileSize,
+    pub(super) open_of: &'a dyn Fn(&str) -> f32, // 1 open, 0 folded, between while folding
+}
+
+#[cfg(test)]
+impl SecOpts<'static> {
+    /// No cards, normal spacing and headings, every tile Medium, every group open.
+    pub(super) fn plain(cols: usize, per_group: usize) -> SecOpts<'static> {
+        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
+    }
+}
+
+/// The options as the bar's settings have them now.
+pub(super) fn sec_opts_now() -> SecOpts<'static> {
+    let gap = match crate::opt(crate::Opt::StartSpacing) {
+        1 => 6,
+        2 => 18,
+        _ => GROUP_GAP,
+    };
+    let pad = if crate::opt(crate::Opt::StartGroupCards) != 0 { gap.max(8) } else { 0 };
+    let head_h = match crate::opt(crate::Opt::StartHeadSize) {
+        1 => GROUP_HEAD_H - 4,
+        2 => GROUP_HEAD_H + 10,
+        _ => GROUP_HEAD_H,
+    };
+    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, size_of: &tile_size, open_of: &fold_open }
+}
+
+/// Folded groups by lower-case name; `%APPDATA%\topbar-start-collapsed.txt`, one name per line.
+static COLLAPSED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+pub(super) const FOLD_MS: f32 = 160.0;
+
+thread_local! {
+    // a group folding or unfolding: (from, to, start ms) by lower-case name
+    static FOLD: RefCell<HashMap<String, (f32, f32, u64)>> = RefCell::new(HashMap::new());
+}
+
+fn collapsed_file() -> PathBuf {
+    appdata_file("topbar-start-collapsed.txt")
+}
+
+pub(super) fn collapsed_load() {
+    let text = std::fs::read_to_string(collapsed_file()).unwrap_or_default();
+    *COLLAPSED.lock().unwrap() = Some(text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect());
+}
+
+pub(super) fn is_collapsed(name: &str) -> bool {
+    COLLAPSED.lock().unwrap().as_ref().is_some_and(|c| c.contains(&name.to_lowercase()))
+}
+
+fn set_collapsed(name: &str, on: bool) {
+    let mut g = COLLAPSED.lock().unwrap();
+    let set = g.get_or_insert_with(HashSet::new);
+    if on {
+        set.insert(name.to_lowercase());
+    } else {
+        set.remove(&name.to_lowercase());
+    }
+    let mut v: Vec<&String> = set.iter().collect();
+    v.sort();
+    let _ = std::fs::write(collapsed_file(), v.into_iter().map(|n| format!("{n}\n")).collect::<String>());
+}
+
+/// Start's animations: on unless switched off in the bar's settings or in Windows ("Animation effects").
+pub(super) fn animations_on() -> bool {
+    if crate::opt(crate::Opt::StartNoAnim) != 0 {
+        return false;
+    }
+    let mut on: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut _, 0) };
+    on != 0
+}
+
+/// How open a group is right now: 1 open, 0 folded, eased in between while it moves (and asks for another frame).
+pub(super) fn fold_open(name: &str) -> f32 {
+    let target = if is_collapsed(name) { 0.0 } else { 1.0 };
+    let now = unsafe { now_ms() };
+    FOLD.with_borrow_mut(|m| match m.get(&name.to_lowercase()).copied() {
+        Some((from, to, t0)) => {
+            let t = now.saturating_sub(t0) as f32 / FOLD_MS;
+            if t >= 1.0 || to != target {
+                m.remove(&name.to_lowercase());
+                target
+            } else {
+                BUSY.set(true);
+                from + (to - from) * ease(t)
+            }
+        }
+        None => target,
+    })
+}
+
+/// Folds or unfolds a group (a click on its heading), gliding unless animations are off.
+pub(super) fn toggle_fold(name: &str) {
+    let from = fold_open(name);
+    let fold = !is_collapsed(name);
+    set_collapsed(name, fold);
+    if animations_on() {
+        let now = unsafe { now_ms() };
+        FOLD.with_borrow_mut(|m| m.insert(name.to_lowercase(), (from, if fold { 0.0 } else { 1.0 }, now)));
+        BUSY.set(true);
+    }
+}
+
+/// A group heading's right-click menu: fold or unfold this group, or all of them (keyboard and menu-key users too).
+pub(super) unsafe fn group_menu(hw: HWND, item: usize, x: i32, y: i32) {
+    let Some(name) = PIN_LAYOUT.lock().unwrap().items.get(item).and_then(|it| match it {
+        crate::start_pins::StartItem::Group { name, .. } => Some(name.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let m = CreatePopupMenu();
+    let this = if is_collapsed(&name) { t!("Развернуть", "Expand", ja: "展開", pt: "Expandir", zh: "展开", es: "Expandir", de: "Aufklappen", fr: "Développer") } else { t!("Свернуть", "Collapse", ja: "折りたたむ", pt: "Recolher", zh: "折叠", es: "Contraer", de: "Zuklappen", fr: "Réduire") };
+    AppendMenuW(m, MF_STRING, 1, wide(this).as_ptr());
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
+    AppendMenuW(m, MF_STRING, 2, wide(t!("Свернуть все группы", "Collapse all groups", ja: "すべてのグループを折りたたむ", pt: "Recolher todos os grupos", zh: "折叠所有分组", es: "Contraer todos los grupos", de: "Alle Gruppen zuklappen", fr: "Réduire tous les groupes")).as_ptr());
+    AppendMenuW(m, MF_STRING, 3, wide(t!("Развернуть все группы", "Expand all groups", ja: "すべてのグループを展開", pt: "Expandir todos os grupos", zh: "展开所有分组", es: "Expandir todos los grupos", de: "Alle Gruppen aufklappen", fr: "Développer tous les groupes")).as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    match cmd {
+        1 => toggle_fold(&name),
+        2 => fold_all(true),
+        3 => fold_all(false),
+        _ => return,
+    }
+    InvalidateRect(hw, null(), 0);
+}
+
+/// Folds or unfolds every group (the heading's right-click menu).
+pub(super) fn fold_all(fold: bool) {
+    let names: Vec<String> = PIN_LAYOUT
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|it| if let crate::start_pins::StartItem::Group { name, .. } = it { Some(name.clone()) } else { None })
+        .collect();
+    for n in names {
+        if is_collapsed(&n) != fold {
+            toggle_fold(&n);
+        }
+    }
 }
 
 /// In the sections style every pinned app is one tile: the loose ones first, then each group's apps in order.
@@ -423,10 +579,21 @@ pub(super) fn sec_target(w: i32, d: SecDrag, x: i32, y: i32) -> Option<(SecDrop,
 pub(super) unsafe fn finish_sec_drag(w: i32, d: SecDrag, x: i32, y: i32) -> bool {
     use crate::start_pins::AppRef;
     if !d.active {
-        if let SecSrc::Tile(slot) = d.src {
-            if let Some(path) = pin_slots().get(slot).cloned() {
-                launch_path(&path);
-                return true; // close Start
+        match d.src {
+            SecSrc::Tile(slot) => {
+                if let Some(path) = pin_slots().get(slot).cloned() {
+                    launch_path(&path);
+                    return true; // close Start
+                }
+            }
+            SecSrc::Group(item) => {
+                let name = PIN_LAYOUT.lock().unwrap().items.get(item).and_then(|it| match it {
+                    crate::start_pins::StartItem::Group { name, .. } => Some(name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    toggle_fold(&name);
+                }
             }
         }
         return false;
@@ -453,26 +620,26 @@ pub(super) unsafe fn finish_sec_drag(w: i32, d: SecDrag, x: i32, y: i32) -> bool
 
 /// The Pinned section in the sections style, from logical `y`: loose apps across the whole width, then the groups as
 /// masonry columns `per_group` Medium tiles wide (as many columns as `cols` tiles hold), each under its heading. Tiles
-/// are packed by their size (`size_of(path)`), in units of half a Medium tile. Returns the nodes and the `y` under them;
-/// slots are numbered as in `slots_of` (loose first, then groups in order).
-pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, per_group: usize, size_of: &dyn Fn(&str) -> TileSize, mut y: i32) -> (Vec<StartNode>, i32) {
+/// are packed by their size, in units of half a Medium tile; a group's card (`pad` > 0) holds its heading and tiles; a
+/// folding group shows that much of its tiles. Returns the nodes and the `y` under them; slots are numbered as in
+/// `slots_of` (loose first, then groups in order). A folded group has no tile nodes.
+pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, o: &SecOpts, mut y: i32) -> (Vec<StartNode>, i32) {
     use crate::start_pins::{AppRef, StartItem};
-    let cols = cols.max(1);
-    let per_group = per_group.clamp(1, cols);
+    let cols = o.cols.max(1);
+    let per_group = o.per_group.clamp(1, cols);
     let tw = (w - 24) / cols as i32;
-    let (uw, uh) = (tw / 2, PIN_H / 2);
+    let uh = PIN_H / 2;
     let mut nodes = Vec::new();
     let mut slot = 0;
-    let mut place = |nodes: &mut Vec<StartNode>, refs: &[(AppRef, &str)], width: usize, left: i32, top: i32| -> i32 {
-        let sizes: Vec<TileSize> = refs.iter().map(|r| size_of(r.1)).collect();
-        let (spots, rows) = pack(&sizes, width);
+    let place = |nodes: &mut Vec<StartNode>, slot: &mut usize, refs: &[(AppRef, &str)], width: usize, uw: i32, left: i32, top: i32| {
+        let sizes: Vec<TileSize> = refs.iter().map(|r| (o.size_of)(r.1)).collect();
+        let (spots, _) = pack(&sizes, width);
         for ((src, _), (ux, uy, size)) in refs.iter().zip(spots) {
             let (sw, sh) = size.units();
             let (l, t) = (left + ux as i32 * uw, top + uy as i32 * uh);
-            nodes.push(StartNode::SectionTile { slot, src: *src, size, left: l, top: t, right: l + sw as i32 * uw, bottom: t + sh as i32 * uh });
-            slot += 1;
+            nodes.push(StartNode::SectionTile { slot: *slot, src: *src, size, left: l, top: t, right: l + sw as i32 * uw, bottom: t + sh as i32 * uh });
+            *slot += 1;
         }
-        rows as i32 * uh
     };
     // loose pins: the whole width
     let loose: Vec<(AppRef, &str)> = layout
@@ -481,9 +648,11 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols:
         .enumerate()
         .filter_map(|(i, it)| if let StartItem::App(p) = it { Some((AppRef::Loose(i), p.as_str())) } else { None })
         .collect();
-    y += place(&mut nodes, &loose, cols * 2, 12, y);
+    let loose_rows = pack(&loose.iter().map(|r| (o.size_of)(r.1)).collect::<Vec<_>>(), cols * 2).1;
+    place(&mut nodes, &mut slot, &loose, cols * 2, tw / 2, 12, y);
+    y += loose_rows as i32 * uh;
     if !loose.is_empty() {
-        y += GROUP_GAP;
+        y += o.gap;
     }
     // groups: masonry columns
     let groups: Vec<(usize, &String, Vec<(AppRef, &str)>)> = layout
@@ -497,17 +666,26 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols:
         .collect();
     let gcols = (cols / per_group).max(1);
     let col_w = per_group as i32 * tw;
-    let heights: Vec<i32> = groups
-        .iter()
-        .map(|g| GROUP_HEAD_H + pack(&g.2.iter().map(|r| size_of(r.1)).collect::<Vec<_>>(), per_group * 2).1 as i32 * uh)
-        .collect();
-    let places = masonry(&heights, gcols);
+    // with cards, a gutter between the columns and the tiles inside the padding
+    let gutter = if o.pad > 0 { o.gap.max(6) } else { 0 };
+    let inner = col_w - gutter - 2 * o.pad;
+    let uw = inner / (per_group as i32 * 2);
+    let body = |refs: &[(AppRef, &str)]| pack(&refs.iter().map(|r| (o.size_of)(r.1)).collect::<Vec<_>>(), per_group * 2).1 as i32 * uh;
+    let shown = |name: &str, refs: &[(AppRef, &str)]| (body(refs) as f32 * (o.open_of)(name).clamp(0.0, 1.0)).round() as i32;
+    let heights: Vec<i32> = groups.iter().map(|g| 2 * o.pad + o.head_h + shown(g.1, &g.2)).collect();
+    let places = masonry(&heights, gcols, o.gap);
     let mut bottom = y;
-    for ((item, name, refs), (c, top)) in groups.iter().zip(places) {
+    for (((item, name, refs), (c, top)), h) in groups.iter().zip(places).zip(heights) {
         let (left, top) = (12 + c as i32 * col_w, y + top);
-        nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left, top, right: left + col_w, bottom: top + GROUP_HEAD_H });
-        let h = place(&mut nodes, refs, per_group * 2, left, top + GROUP_HEAD_H);
-        bottom = bottom.max(top + GROUP_HEAD_H + h);
+        let open = (o.open_of)(name);
+        let head = (left + o.pad, top + o.pad, left + col_w - gutter - o.pad, top + o.pad + o.head_h);
+        nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left: head.0, top: head.1, right: head.2, bottom: head.3, end: top + h, folded: open < 1.0 });
+        if open > 0.0 {
+            place(&mut nodes, &mut slot, refs, per_group * 2, uw, left + o.pad, head.3);
+        } else {
+            slot += refs.len(); // a folded group's slots stay numbered, so the rest keep theirs
+        }
+        bottom = bottom.max(top + h);
     }
     (nodes, bottom)
 }
@@ -564,7 +742,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         }
         y += START_HEADER_H;
         if sections {
-            let (more, bottom) = section_nodes(&pins, w, cols, group_tiles(), &tile_size, y);
+            let (more, bottom) = section_nodes(&pins, w, &SecOpts { cols, ..sec_opts_now() }, y);
             nodes.extend(more);
             y = bottom;
         } else {
@@ -1620,7 +1798,7 @@ mod layout_tests {
         let layout = PinLayout::parse(SAMPLE);
         let slots = slots_of(&layout);
         assert_eq!(slots, ["C:\\a.exe", "C:\\b.exe", "C:\\t1.exe", "C:\\t2.exe", "C:\\t3.exe", "shell:AppsFolder\\Spotify!App", "C:\\m2.exe"]);
-        let (nodes, bottom) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
+        let (nodes, bottom) = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0);
         let heads: Vec<&str> = nodes.iter().filter_map(|n| if let StartNode::GroupHeader { label, .. } = n { Some(label.as_str()) } else { None }).collect();
         assert_eq!(heads, ["Tools", "Music"]);
         let tiles: Vec<usize> = nodes.iter().filter_map(|n| if let StartNode::SectionTile { slot, .. } = n { Some(*slot) } else { None }).collect();
@@ -1632,7 +1810,7 @@ mod layout_tests {
     #[test]
     fn arrows_follow_the_tiles_across_sections() {
         let layout = PinLayout::parse(SAMPLE);
-        let (nodes, _) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
+        let (nodes, _) = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0);
         assert_eq!(section_step(&nodes, 0, VK_RIGHT), Some(1));
         assert_eq!(section_step(&nodes, 0, VK_DOWN), Some(2), "into Tools under its heading");
         assert_eq!(section_step(&nodes, 3, VK_DOWN), Some(4), "the short last row of Tools");
@@ -1652,9 +1830,9 @@ mod layout_tests {
 
     #[test]
     fn masonry_fills_the_shortest_column() {
-        assert_eq!(masonry(&[100, 50, 30, 80], 2), [(0, 0), (1, 0), (1, 60), (1, 100)]);
-        assert_eq!(masonry(&[10, 10, 10], 3), [(0, 0), (1, 0), (2, 0)]);
-        assert_eq!(masonry(&[10, 10], 1), [(0, 0), (0, 20)]);
+        assert_eq!(masonry(&[100, 50, 30, 80], 2, 10), [(0, 0), (1, 0), (1, 60), (1, 100)]);
+        assert_eq!(masonry(&[10, 10, 10], 3, 10), [(0, 0), (1, 0), (2, 0)]);
+        assert_eq!(masonry(&[10, 10], 1, 10), [(0, 0), (0, 20)]);
     }
 
     fn many_groups() -> PinLayout {
@@ -1672,7 +1850,7 @@ mod layout_tests {
     fn masonry_columns_stay_inside_the_panel_without_overlaps() {
         let layout = many_groups();
         let (w, cols, per) = (1200, 12, 4);
-        let (nodes, bottom) = section_nodes(&layout, w, cols, per, &|_| TileSize::Medium, 0);
+        let (nodes, bottom) = section_nodes(&layout, w, &SecOpts::plain(cols, per), 0);
         let rects: Vec<(i32, i32, i32, i32)> = nodes
             .iter()
             .filter_map(|n| match *n {
@@ -1694,7 +1872,7 @@ mod layout_tests {
     #[test]
     fn up_and_down_stay_in_the_group_column() {
         let layout = many_groups();
-        let (nodes, _) = section_nodes(&layout, 1200, 8, 4, &|_| TileSize::Medium, 0);
+        let (nodes, _) = section_nodes(&layout, 1200, &SecOpts::plain(8, 4), 0);
         let tile = |slot: usize| nodes.iter().find_map(|n| match *n {
             StartNode::SectionTile { slot: s, left, top, .. } if s == slot => Some((left, top)),
             _ => None,
@@ -1714,7 +1892,7 @@ mod layout_tests {
         use crate::start_pins::{AppRef, Dest};
         // items: 0 a, 1 [Tools t1 t2 t3], 2 [Music spotify m2], 3 b
         let layout = PinLayout::parse(SAMPLE);
-        let (mut nodes, _) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
+        let (mut nodes, _) = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0);
         nodes.insert(0, StartNode::SectionHeader { text: "Pinned", top: -34, bottom: 0 });
         let len = |i: usize| match layout.items.get(i) {
             Some(crate::start_pins::StartItem::Group { apps, .. }) => apps.len(),
@@ -1792,7 +1970,7 @@ mod layout_tests {
             2 => TileSize::Large,
             _ => TileSize::Medium,
         };
-        let (nodes, bottom) = section_nodes(&layout, 1200, 12, 4, &size_of, 0);
+        let (nodes, bottom) = section_nodes(&layout, 1200, &SecOpts { size_of: &size_of, ..SecOpts::plain(12, 4) }, 0);
         let rects: Vec<(i32, i32, i32, i32)> = nodes
             .iter()
             .filter_map(|n| match *n {
@@ -1805,6 +1983,39 @@ mod layout_tests {
             for b in &rects[i + 1..] {
                 assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1, "{a:?} overlaps {b:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_folded_group_is_its_heading_and_folding_shows_part_of_it() {
+        let layout = PinLayout::parse(SAMPLE);
+        let open = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0);
+        let folded = section_nodes(&layout, 560, &SecOpts { open_of: &|n: &str| if n == "Tools" { 0.0 } else { 1.0 }, ..SecOpts::plain(2, 2) }, 0);
+        let half = section_nodes(&layout, 560, &SecOpts { open_of: &|n: &str| if n == "Tools" { 0.5 } else { 1.0 }, ..SecOpts::plain(2, 2) }, 0);
+        let tools_end = |nodes: &[StartNode]| nodes.iter().find_map(|n| match n {
+            StartNode::GroupHeader { label, top, end, .. } if label == "Tools" => Some(end - top),
+            _ => None,
+        }).unwrap();
+        assert_eq!(tools_end(&folded.0), GROUP_HEAD_H, "folded: just the heading");
+        assert_eq!(tools_end(&open.0), GROUP_HEAD_H + 2 * PIN_H);
+        assert_eq!(tools_end(&half.0), GROUP_HEAD_H + PIN_H, "half way");
+        assert!(folded.1 < open.1);
+        // a folded group's tiles are gone, the others keep their slot numbers
+        let slots = |nodes: &[StartNode]| nodes.iter().filter_map(|n| if let StartNode::SectionTile { slot, .. } = n { Some(*slot) } else { None }).collect::<Vec<_>>();
+        assert_eq!(slots(&folded.0), [0, 1, 5, 6]);
+    }
+
+    #[test]
+    fn cards_pad_their_group_and_keep_columns_apart() {
+        let layout = many_groups();
+        let o = SecOpts { pad: 10, gap: 10, ..SecOpts::plain(12, 4) };
+        let (nodes, _) = section_nodes(&layout, 1200, &o, 0);
+        let heads: Vec<(i32, i32, i32)> = nodes.iter().filter_map(|n| match *n {
+            StartNode::GroupHeader { left, right, end, .. } => Some((left, right, end)),
+            _ => None,
+        }).collect();
+        for t in nodes.iter().filter_map(|n| if let StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), left, right, .. } = *n { Some((left, right)) } else { None }) {
+            assert!(heads.iter().any(|h| t.0 >= h.0 && t.1 <= h.1), "a tile sits inside a group's padding: {t:?}");
         }
     }
 }

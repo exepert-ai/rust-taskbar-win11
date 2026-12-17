@@ -871,6 +871,7 @@ pub fn toggle(k: Kind) {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 names_load();
                 sizes_load();
+                collapsed_load();
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);
                 TILE_RENAME.set(None);
@@ -1418,6 +1419,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::GroupHead(item)))) => group_menu(hw, item, x, y),
                 (Kind::Start, Some((_, Act::PinSlot(i)))) => {
                     if let Some(path) = pin_slots().get(i).cloned() {
                         app_menu_path(hw, &path, x, y);

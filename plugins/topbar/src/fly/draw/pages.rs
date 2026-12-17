@@ -585,41 +585,65 @@ fn subtle_hover() -> u32 {
 }
 
 /// A tile of the sections style at its size: Small is the icon alone, Medium the usual tile, Wide the icon with the
-/// name beside it, Large a double-size icon over the name. Large icons load at their own size (a key with a marker
-/// after the path's NUL, which the loader does not read), so they stay sharp.
+/// name beside it, Large a double-size icon over the name. `ipx` is the icon size picked in the bar's settings and
+/// `labels` whether names show. Icons bigger than the loaded size come from a second load at twice it (a key with a
+/// marker after the path's NUL, which the loader does not read), so they stay sharp.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_sized_tile(dc: HDC, rc: RECT, path: &str, size: TileSize, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+unsafe fn draw_sized_tile(dc: HDC, rc: RECT, path: &str, size: TileSize, apps: &[AppEntry], _card: u32, f_small: HFONT, f_txt: HFONT, px: i32, ipx: i32, labels: bool) {
     let wpath = wide(path);
-    match size {
-        TileSize::Medium => draw_pin_tile(dc, rc, &crate::start_pins::StartItem::App(path.to_string()), apps, card, f_small, f_txt, px),
-        TileSize::Small => {
-            let ip = (px * 3 / 4).min(rc.right - rc.left - sc(8)).max(sc(12));
-            let ic = cached_icon(&wpath, px);
+    let icon = |want: i32| -> HICON {
+        if want > px {
+            let mut key = wpath.clone();
+            key.extend([1u16, 'L' as u16]);
+            let ic = cached_icon(&key, px * 2);
             if !ic.is_null() {
-                DrawIconEx(dc, (rc.left + rc.right - ip) / 2, (rc.top + rc.bottom - ip) / 2, ic, ip, ip, 0, null_mut(), DI_NORMAL);
+                return ic;
+            }
+        }
+        cached_icon(&wpath, px)
+    };
+    let draw = |ic: HICON, x: i32, y: i32, s: i32| {
+        if !ic.is_null() {
+            DrawIconEx(dc, x, y, ic, s, s, 0, null_mut(), DI_NORMAL);
+        }
+    };
+    let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+    let name = || app_name_for_path(apps, path);
+    match size {
+        TileSize::Small => {
+            let s = (ipx * 3 / 4).min(rc.right - rc.left - sc(8)).max(sc(12));
+            draw(icon(s), cx - s / 2, cy - s / 2, s);
+        }
+        TileSize::Medium => {
+            if labels {
+                draw(icon(ipx), cx - ipx / 2, rc.top + sc(12) + (px - ipx) / 2, ipx);
+                SelectObject(dc, f_small);
+                text(dc, &name(), RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
+                SelectObject(dc, f_txt);
+            } else {
+                draw(icon(ipx), cx - ipx / 2, cy - ipx / 2, ipx);
             }
         }
         TileSize::Wide => {
-            let ic = cached_icon(&wpath, px);
-            let ix = rc.left + sc(16);
-            if !ic.is_null() {
-                DrawIconEx(dc, ix, (rc.top + rc.bottom - px) / 2, ic, px, px, 0, null_mut(), DI_NORMAL);
+            if labels {
+                let ix = rc.left + sc(16);
+                draw(icon(ipx), ix, cy - ipx / 2, ipx);
+                SelectObject(dc, f_txt);
+                text(dc, &name(), RECT { left: ix + ipx + sc(12), top: rc.top, right: rc.right - sc(10), bottom: rc.bottom }, pal().text, DT_LEFT);
+            } else {
+                draw(icon(ipx), cx - ipx / 2, cy - ipx / 2, ipx);
             }
-            SelectObject(dc, f_txt);
-            text(dc, &app_name_for_path(apps, path), RECT { left: ix + px + sc(12), top: rc.top, right: rc.right - sc(10), bottom: rc.bottom }, pal().text, DT_LEFT);
         }
         TileSize::Large => {
-            let big = px * 2;
-            let mut key = wpath.clone();
-            key.extend([1u16, 'L' as u16]);
-            let ic = cached_icon(&key, big);
-            let ic = if ic.is_null() { cached_icon(&wpath, px) } else { ic };
-            if !ic.is_null() {
-                DrawIconEx(dc, (rc.left + rc.right - big) / 2, rc.top + (rc.bottom - rc.top - big) / 2 - sc(10), ic, big, big, 0, null_mut(), DI_NORMAL);
+            let big = ipx * 2;
+            if labels {
+                draw(icon(big), cx - big / 2, cy - big / 2 - sc(10), big);
+                SelectObject(dc, f_small);
+                text(dc, &name(), RECT { left: rc.left + sc(10), top: rc.bottom - sc(30), right: rc.right - sc(10), bottom: rc.bottom - sc(8) }, pal().text, DT_LEFT);
+                SelectObject(dc, f_txt);
+            } else {
+                draw(icon(big), cx - big / 2, cy - big / 2, big);
             }
-            SelectObject(dc, f_small);
-            text(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(10), top: rc.bottom - sc(30), right: rc.right - sc(10), bottom: rc.bottom - sc(8) }, pal().text, DT_LEFT);
-            SelectObject(dc, f_txt);
         }
     }
 }
@@ -743,6 +767,25 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let pin_items = PIN_LAYOUT.lock().unwrap().items.clone();
     let slots = if sections_mode() { pin_slots() } else { Vec::new() };
     let sec_drag = SEC_DRAG.get().filter(|d| d.active);
+    // the sections style's look: cards, headings, names and icon size
+    let so = sec_opts_now();
+    let labels = crate::opt(crate::Opt::StartNoLabels) == 0;
+    let ipx = match crate::opt(crate::Opt::StartIconSize) {
+        1 => px * 3 / 4,
+        2 => px * 5 / 4,
+        _ => px,
+    };
+    let f_head = match crate::opt(crate::Opt::StartHeadSize) {
+        1 => f_small,
+        2 => f_semi,
+        _ => f_label,
+    };
+    let head_c = if crate::opt(crate::Opt::StartHeadAccent) != 0 { pal().accent } else { mix(pal().dim, pal().text, 0.6) };
+    // where each group's card ends now (a folding group clips its tiles there)
+    let group_end: HashMap<usize, i32> = layout.nodes.iter().filter_map(|n| match *n {
+        StartNode::GroupHeader { item, end, .. } => Some((item, end)),
+        _ => None,
+    }).collect();
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
     let apps = APPS.lock().unwrap();
 
@@ -772,8 +815,15 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, heading, rc, pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
-            StartNode::GroupHeader { item, label, left, top, right, bottom } => {
-                let rc = start_node_rect(*left + 12, *top + 4, *right - 8, *bottom, sy);
+            StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded } => {
+                // the group's card first, under its heading and tiles
+                if so.pad > 0 {
+                    let cr = start_node_rect(*left - so.pad, *top - so.pad, *right + so.pad, *end, sy);
+                    if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) {
+                        surface(dc, cr, mix(card, pal().text, 0.03), sc(12));
+                    }
+                }
+                let rc = start_node_rect(*left + 12, *top + 4, *right - 32, *bottom, sy);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
@@ -782,15 +832,32 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     let hit = start_node_rect(*left + 4, *top + 2, *right - 4, *bottom - 2, sy);
                     glow(dc, 6_000_000 + *item as i32, over == Some(Act::GroupHead(*item)), hit, pal().bg, hov, sc(6));
                 }
-                SelectObject(dc, f_label);
-                text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { mix(pal().dim, pal().text, 0.6) }, DT_LEFT);
+                SelectObject(dc, f_head);
+                text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { head_c }, DT_LEFT);
+                // the chevron: down while open, right while folded (a click on the heading folds it)
+                SelectObject(dc, f_glyph);
+                let chev = start_node_rect(*right - 30, *top + 4, *right - 6, *bottom, sy);
+                text(dc, if *folded { "\u{E76C}" } else { "\u{E70D}" }, chev, if over == Some(Act::GroupHead(*item)) { pal().text } else { pal().dim }, DT_CENTER);
                 SelectObject(dc, f_txt);
             }
-            StartNode::SectionTile { slot, size, left, top, right, bottom, .. } => {
+            StartNode::SectionTile { slot, src, size, left, top, right, bottom } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
+                // a folding group shows only what is above its card's bottom
+                let clip = match src {
+                    crate::start_pins::AppRef::Member(g, _) => group_end.get(g).map(|&e| start_node_rect(0, 0, 0, e - so.pad, sy).bottom),
+                    _ => None,
+                };
+                if clip.is_some_and(|c| rc.top >= c) {
+                    continue;
+                }
+                let clipped = clip.filter(|&c| rc.bottom > c).map(|c| {
+                    let saved = SaveDC(dc);
+                    IntersectClipRect(dc, rc.left, rc.top, rc.right, c);
+                    saved
+                });
                 let Some(path) = slots.get(*slot) else { continue };
                 let box_rc = tile_inset(rc);
                 if sec_drag.is_some_and(|d| d.src == SecSrc::Tile(*slot)) {
@@ -803,7 +870,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     fill(dc, box_rc, base, sc(8));
                 }
                 glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                draw_sized_tile(dc, rc, path, *size, &apps, card, f_small, f_txt, px);
+                draw_sized_tile(dc, rc, path, *size, &apps, card, f_small, f_txt, px, ipx, labels);
+                if let Some(saved) = clipped {
+                    RestoreDC(dc, saved);
+                }
             }
             StartNode::PageSwitch { to_all, top, bottom } => {
                 let rc = start_node_rect(w - 24 - PAGE_SWITCH_W, *top + 2, w - 16, *bottom - 6, sy);
@@ -957,6 +1027,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启", es: "Haz clic de nuevo para reiniciar", de: "Zum Neustart erneut klicken", fr: "Cliquez à nouveau pour redémarrer", tr: "Yeniden başlatmak için tekrar tıkla", tw: "再按一下以重新啟動").to_string(),
         4 => t!("Нажмите ещё раз для гибернации", "Click again to hibernate", ja: "もう一度クリックで休止状態", pt: "Clique de novo para hibernar", zh: "再次点击以休眠", es: "Haz clic de nuevo para hibernar").to_string(),
         3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机", es: "Haz clic de nuevo para apagar", de: "Zum Herunterfahren erneut klicken", fr: "Cliquez à nouveau pour arrêter l’ordinateur", tr: "Kapatmak için tekrar tıkla", tw: "再按一下以關機").to_string(),
+        _ if !labels && matches!(over, Some(Act::PinSlot(_))) => match over {
+            Some(Act::PinSlot(i)) => slots.get(i).map(|p| app_name_for_path(&apps, p)).unwrap_or_default(),
+            _ => String::new(),
+        },
         _ if !note.is_empty() => note,
         _ => std::env::var("USERNAME").unwrap_or_default(),
     } };
