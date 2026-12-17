@@ -259,6 +259,9 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
     BUSY.set(false);
     lap("idle");
     let dc = back(wdc, cr.right, cr.bottom);
+    // the back buffer's DC lives on between frames: no clip or other state may carry over
+    SelectClipRgn(dc, null_mut());
+    let frame_state = SaveDC(dc);
     // the corners outside the rounded panel start from nothing again (they keep the last frame otherwise)
     let c = sc(16);
     for (x, y) in [(0, 0), (cr.right - c, 0), (0, cr.bottom - c), (cr.right - c, cr.bottom - c)] {
@@ -298,5 +301,6 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     lap("blit");
     SelectObject(dc, of);
+    RestoreDC(dc, frame_state);
     lap("teardown");
 }

@@ -45,7 +45,7 @@ pub(super) fn enqueue_icon(path: Vec<u16>, px: i32) {
 /// Queues every app icon that is not cached yet (UI thread only: `ICONS` is thread-local). Opening Start warms the
 /// whole list in the background, so scrolling down finds the icons already there instead of iconless rows.
 pub(super) fn enqueue_missing_icons() {
-    let px = icon_px();
+    let px = start_icon_px();
     let apps = APPS.lock().unwrap();
     let pin_paths: Vec<Vec<u16>> = PIN_LAYOUT.lock().unwrap().all_paths().into_iter().map(wide).collect();
     ICONS.with_borrow_mut(|m| {
@@ -90,12 +90,15 @@ pub(super) unsafe fn drain_ready_icons() -> bool {
     };
     ICONS.with_borrow_mut(|m| {
         if m.len() + ready.len() > ICON_CACHE_CAP {
-            forget_sprites(None);
-            for (_, ic) in m.drain() {
-                if !ic.is_null() {
-                    DestroyIcon(ic);
+            let pinned: HashSet<Vec<u16>> = PIN_LAYOUT.lock().unwrap().all_paths().into_iter().map(wide).collect();
+            m.retain(|path, ic| {
+                let keep = pinned.contains(path) || pinned.iter().any(|p| path.starts_with(&p[..p.len().saturating_sub(1)]) && path.len() > p.len());
+                if !keep && !ic.is_null() {
+                    forget_sprites(Some(*ic));
+                    unsafe { DestroyIcon(*ic) };
                 }
-            }
+                keep
+            });
         }
         for (path, raw) in ready {
             let ic = raw as HICON;

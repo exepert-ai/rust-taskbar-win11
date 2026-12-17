@@ -24,7 +24,33 @@ pub fn touch_keyboard() {
 }
 
 pub(super) const START_HEADER_H: i32 = 34;
-pub(super) const PIN_H: i32 = 86;
+pub(super) const PIN_H: i32 = 86; // a tile's height with icons up to 32 px (pin_h(): taller for bigger icons)
+
+/// The pinned icons' size in Start, logical px (Bar settings, "Icons on tiles"): 0 32, 1 24, 2 40, 3 48, 4 64.
+pub(crate) fn start_icon_logical() -> i32 {
+    match crate::opt(crate::Opt::StartIconSize) {
+        1 => 24,
+        2 => 40,
+        3 => 48,
+        4 => 64,
+        _ => 32,
+    }
+}
+
+/// The size Start loads and draws its icons at, px.
+pub(crate) fn start_icon_px() -> i32 {
+    sc(start_icon_logical())
+}
+
+/// A tile's height for icons `icon` logical px: room for the icon, its name and air around them.
+pub(super) fn tile_h_for(icon: i32) -> i32 {
+    PIN_H.max(icon + 54)
+}
+
+/// A pinned tile's height now, logical px.
+pub(super) fn pin_h() -> i32 {
+    tile_h_for(start_icon_logical())
+}
 pub(super) const LIST_H: i32 = 40;
 pub(super) const LETTER_H: i32 = 24;
 pub(super) const SECTION_GAP: i32 = 20;
@@ -253,6 +279,7 @@ pub(super) struct SecOpts<'a> {
     pub(super) gap: i32,    // under each group and under the loose pins
     pub(super) pad: i32,    // inside a group's card; 0 without cards
     pub(super) head_h: i32, // a heading's line
+    pub(super) tile_h: i32, // a Medium tile's height
     pub(super) size_of: &'a dyn Fn(&str) -> TileSize,
     pub(super) open_of: &'a dyn Fn(&str) -> f32, // 1 open, 0 folded, between while folding
 }
@@ -261,7 +288,7 @@ pub(super) struct SecOpts<'a> {
 impl SecOpts<'static> {
     /// No cards, normal spacing and headings, every tile Medium, every group open.
     pub(super) fn plain(cols: usize, per_group: usize) -> SecOpts<'static> {
-        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
+        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, tile_h: PIN_H, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
     }
 }
 
@@ -278,7 +305,7 @@ pub(super) fn sec_opts_now() -> SecOpts<'static> {
         2 => GROUP_HEAD_H + 10,
         _ => GROUP_HEAD_H,
     };
-    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, size_of: &tile_size, open_of: &fold_open }
+    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), size_of: &tile_size, open_of: &fold_open }
 }
 
 /// Folded groups by lower-case name; `%APPDATA%\topbar-start-collapsed.txt`, one name per line.
@@ -850,7 +877,7 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, o: &S
     let cols = o.cols.max(1);
     let per_group = o.per_group.clamp(1, cols);
     let tw = (w - 24) / cols as i32;
-    let uh = PIN_H / 2;
+    let uh = o.tile_h / 2;
     let mut nodes = Vec::new();
     let mut slot = 0;
     let place = |nodes: &mut Vec<StartNode>, slot: &mut usize, refs: &[(AppRef, &str)], width: usize, uw: i32, left: i32, top: i32| {
@@ -974,12 +1001,12 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                 nodes.push(StartNode::PinTile {
                     idx,
                     left: 12 + c * cw,
-                    top: y + row * PIN_H,
+                    top: y + row * pin_h(),
                     right: 12 + (c + 1) * cw,
-                    bottom: y + (row + 1) * PIN_H,
+                    bottom: y + (row + 1) * pin_h(),
                 });
             }
-            y += pin_count.div_ceil(cols) as i32 * PIN_H;
+            y += pin_count.div_ceil(cols) as i32 * pin_h();
         }
         y += SECTION_GAP;
     }
@@ -1249,7 +1276,7 @@ pub fn load_apps() {
     // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
     // scrolling caught blank rows).
-    let px = icon_px().max(16);
+    let px = start_icon_px().max(16);
     let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group).map(|a| a.path.clone()).collect();
     *APPS.lock().unwrap() = v;
     APPS_GEN.fetch_add(1, Release);
@@ -1640,7 +1667,7 @@ pub(super) unsafe fn activate_pin_item(w: i32, idx: usize) -> bool {
             true
         }
         Some(crate::start_pins::StartItem::Group { .. }) => {
-            let from = pin_tile_rect(w, idx).unwrap_or_else(|| r(w / 2 - 44, list_y(), w / 2 + 44, list_y() + PIN_H));
+            let from = pin_tile_rect(w, idx).unwrap_or_else(|| r(w / 2 - 44, list_y(), w / 2 + 44, list_y() + pin_h()));
             OPEN_PIN_GROUP.set(Some(OpenPinGroup { idx, from, t0: now_ms() }));
             GROUP_RENAME.set(None);
             false
@@ -1721,7 +1748,7 @@ fn top_drop_hit(pin_layout: &crate::start_pins::PinLayout, w: i32, from: usize, 
     let pin_top = START_HEADER_H;
     for idx in 0..pin_layout.items.len() {
         let (c, row) = ((idx % grid_cols()) as i32, (idx / grid_cols()) as i32);
-        let rc = start_node_rect(12 + c * cw, pin_top + row * PIN_H, 12 + (c + 1) * cw, pin_top + (row + 1) * PIN_H, sy);
+        let rc = start_node_rect(12 + c * cw, pin_top + row * pin_h(), 12 + (c + 1) * cw, pin_top + (row + 1) * pin_h(), sy);
         if pt_in_rect(rc, pt.0, pt.1) {
             let action = crate::start_pins::classify_drop(dragged_is_group, from, idx, pt.0 - rc.left, rc.right - rc.left);
             return Some((idx, action, rc));
@@ -1793,7 +1820,7 @@ pub(super) unsafe fn live_pin_drag(d: &mut PinDrag) {
             let cw = (w - 24) / grid_cols() as i32;
             let slot_xy = |idx: usize| -> (i32, i32) {
                 let (c, row) = ((idx % grid_cols()) as i32, (idx / grid_cols()) as i32);
-                let rc = start_node_rect(12 + c * cw, START_HEADER_H + row * PIN_H, 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * PIN_H, sy);
+                let rc = start_node_rect(12 + c * cw, START_HEADER_H + row * pin_h(), 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * pin_h(), sy);
                 (rc.left, rc.top)
             };
             let old_pos: Vec<(String, f32, f32)> = layout.items.iter().enumerate().map(|(i, item)| {
@@ -1946,7 +1973,7 @@ pub(super) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i32) {
                 None if y >= sc(list_y()) && y < sc(start_vp_bottom()) && !layout.items.is_empty() => {
                     let sy = SCROLL_Y.get();
                     let pin_top = sc(list_y() + START_HEADER_H - sy);
-                    let pin_bot = sc(list_y() + START_HEADER_H + layout.items.len().div_ceil(grid_cols()) as i32 * PIN_H - sy);
+                    let pin_bot = sc(list_y() + START_HEADER_H + layout.items.len().div_ceil(grid_cols()) as i32 * pin_h() - sy);
                     if y >= pin_top && y < pin_bot {
                         let last = layout.items.len() - 1;
                         layout.reorder_top(from, last)
@@ -2239,6 +2266,17 @@ mod layout_tests {
         for t in nodes.iter().filter_map(|n| if let StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), left, right, .. } = *n { Some((left, right)) } else { None }) {
             assert!(heads.iter().any(|h| t.0 >= h.0 && t.1 <= h.1), "a tile sits inside a group's padding: {t:?}");
         }
+    }
+
+    #[test]
+    fn tiles_grow_with_their_icons() {
+        assert_eq!(tile_h_for(24), PIN_H);
+        assert_eq!(tile_h_for(32), PIN_H);
+        assert_eq!(tile_h_for(64), 118, "a 64 px icon and its name");
+        let layout = PinLayout::parse(SAMPLE);
+        let small = section_nodes(&layout, 560, &SecOpts::plain(2, 2), 0).1;
+        let big = section_nodes(&layout, 560, &SecOpts { tile_h: tile_h_for(64), ..SecOpts::plain(2, 2) }, 0).1;
+        assert!(big > small);
     }
 
     #[test]

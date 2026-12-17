@@ -13,7 +13,7 @@ mod frames; // the frame clock: one frame per refresh of the screen while someth
 use frames::*;
 use sprites::*;
 pub(crate) use bench::bench;
-pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_count};
+pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_count, start_icon_px};
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 pub(crate) use appicons::*;
@@ -159,7 +159,7 @@ static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 const ROWS: usize = 10;
 const WM_APP_ICON: u32 = WM_APP + 20;
 const WM_APP_APPS: u32 = WM_APP + 21;
-const ICON_CACHE_CAP: usize = 1024; // every Start entry is pre-warmed now: the cache must hold the whole list
+const ICON_CACHE_CAP: usize = 4096; // every Start entry is pre-warmed now: the cache must hold the whole list
 
 struct IconQueue {
     fifo: VecDeque<(Vec<u16>, i32)>,

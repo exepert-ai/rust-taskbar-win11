@@ -614,8 +614,13 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Заголовки цветом акцента", "Headings in the accent colour", ja: "見出しをアクセント色に", pt: "Títulos na cor de destaque", zh: "标题使用强调色", es: "Títulos en el color de énfasis", de: "Überschriften in der Akzentfarbe", fr: "Titres dans la couleur d’accentuation"), crate::opt(Opt::StartHeadAccent) != 0, || flip(Opt::StartHeadAccent)),
                 toggle(t!("Названия на плитках", "Names on tiles", ja: "タイルに名前を表示", pt: "Nomes nos blocos", zh: "磁贴上显示名称", es: "Nombres en los mosaicos", de: "Namen auf Kacheln", fr: "Noms sur les vignettes"), crate::opt(Opt::StartNoLabels) == 0, || flip(Opt::StartNoLabels)),
                 choice(t!("Значки на плитках", "Icons on tiles", ja: "タイルのアイコン", pt: "Ícones nos blocos", zh: "磁贴图标", es: "Iconos en los mosaicos", de: "Symbole auf Kacheln", fr: "Icônes des vignettes"),
-                    &[(1u32, t!("Мелкие", "Small", ja: "小").to_string()), (0, t!("Обычные", "Normal", ja: "標準").to_string()), (2, t!("Крупные", "Large", ja: "大").to_string())],
-                    crate::opt(Opt::StartIconSize), |v| crate::set_opt(Opt::StartIconSize, v)),
+                    &[(1u32, t!("Мелкие · 24", "Small · 24", ja: "小 · 24").to_string()), (0, t!("Обычные · 32", "Normal · 32", ja: "標準 · 32").to_string()), (2, t!("Крупные · 40", "Large · 40", ja: "大 · 40").to_string()), (3, t!("Очень крупные · 48", "Extra large · 48", ja: "特大 · 48").to_string()), (4, t!("Огромные · 64", "Huge · 64", ja: "最大 · 64").to_string())],
+                    crate::opt(Opt::StartIconSize), |v| {
+                        crate::set_opt(Opt::StartIconSize, v);
+                        crate::fly::clear_icons(); // loaded again at the new size: sharp
+                        crate::fly::repaint_start();
+                    })
+                    .keys("icon icons size bigger larger pinned apps tiles px"),
                 toggle(t!("Анимация", "Animations", ja: "アニメーション", pt: "Animações", zh: "动画", es: "Animaciones", de: "Animationen", fr: "Animations"), crate::opt(Opt::StartNoAnim) == 0, || flip(Opt::StartNoAnim))
                     .hint(t!("и по настройке Windows", "also follows Windows", ja: "Windows の設定にも従う", pt: "segue também o Windows", zh: "也遵循 Windows 设置", es: "también sigue a Windows", de: "folgt auch Windows", fr: "suit aussi Windows").to_string()),
                 toggle(t!("Список А–Я на отдельной странице", "A–Z list on its own page", ja: "A–Z の一覧を別ページに", pt: "Lista A–Z em página própria", zh: "A–Z 列表单独一页", es: "Lista A–Z en su propia página", de: "A–Z-Liste auf eigener Seite", fr: "Liste A–Z sur sa propre page"), crate::opt(Opt::StartAllPage) != 0, || flip(Opt::StartAllPage)),

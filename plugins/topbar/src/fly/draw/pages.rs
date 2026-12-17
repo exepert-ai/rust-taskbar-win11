@@ -758,7 +758,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
     }
 
-    let px = icon_px();
+    let px = start_icon_px();
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
     lap("chrome");
@@ -774,11 +774,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     // the sections style's look: cards, headings, names and icon size
     let so = sec_opts_now();
     let labels = crate::opt(crate::Opt::StartNoLabels) == 0;
-    let ipx = match crate::opt(crate::Opt::StartIconSize) {
-        1 => px * 3 / 4,
-        2 => px * 5 / 4,
-        _ => px,
-    };
+    let ipx = px; // loaded at the size chosen (Icons on tiles): drawn as it is
     let f_head = match crate::opt(crate::Opt::StartHeadSize) {
         1 => f_small,
         2 => f_semi,
@@ -925,6 +921,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 let box_rc = tile_inset(rc);
                 if sec_drag.is_some_and(|d| d.src == SecSrc::Tile(*slot)) {
                     fill_outline_alpha(dc, box_rc, 0x1000_0000 | rgb_of(pal().text), 0x5000_0000 | rgb_of(pal().text), 1.0, sc(8));
+                    if let Some(saved) = clipped {
+                        RestoreDC(dc, saved); // the frame's DC lives on: no clip may stay behind
+                    }
                     continue;
                 }
                 let sel = *slot == SEL.get();
@@ -1023,8 +1022,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 } else {
                     let ic = cached_icon(&app.path, px);
                     if !ic.is_null() {
-                        let (ix, iy) = if *tile { ((rc.left + rc.right - px) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - px) / 2) };
-                        draw_icon(dc, ic, ix, iy, px); // at its loaded size: no stretching
+                        // a list row keeps its icon at most 28 px (tiles take the size chosen)
+                        let s = if *tile { px } else { px.min(sc(28)) };
+                        let (ix, iy) = if *tile { ((rc.left + rc.right - s) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - s) / 2) };
+                        draw_icon(dc, ic, ix, iy, s);
                     }
                 }
                 if *tile {

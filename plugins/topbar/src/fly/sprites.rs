@@ -111,10 +111,10 @@ unsafe fn make_sprite(ic: HICON, s: i32) -> (HBITMAP, *mut u32) {
     }
     let dc = CreateCompatibleDC(null_mut());
     let old = SelectObject(dc, bb);
-    DrawIconEx(dc, 0, 0, ic, s, s, 0, null_mut(), DI_NORMAL);
+    let a = DrawIconEx(dc, 0, 0, ic, s, s, 0, null_mut(), DI_NORMAL);
     SelectObject(dc, wb);
     PatBlt(dc, 0, 0, s, s, WHITENESS);
-    DrawIconEx(dc, 0, 0, ic, s, s, 0, null_mut(), DI_NORMAL);
+    let b = DrawIconEx(dc, 0, 0, ic, s, s, 0, null_mut(), DI_NORMAL);
     SelectObject(dc, old);
     DeleteDC(dc);
     GdiFlush();
@@ -123,6 +123,11 @@ unsafe fn make_sprite(ic: HICON, s: i32) -> (HBITMAP, *mut u32) {
     let copy = bl.to_vec();
     unblend(&copy, wh, bl);
     DeleteObject(wb);
+    // an icon that did not draw (or drew nothing) is not kept: the next frame tries again
+    if a == 0 || b == 0 || bl.iter().all(|&p| p >> 24 == 0) {
+        DeleteObject(bb);
+        return (null_mut(), null_mut());
+    }
     (bb, black)
 }
 
