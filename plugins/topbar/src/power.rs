@@ -8,12 +8,33 @@ pub(super) fn power_off_marker() -> PathBuf {
 }
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
-pub(super) fn power_keys() -> &'static [i32] {
-    match (opt(Opt::Keyboard) != 0, power_shown()) {
-        (true, true) => &[KEYB, POW_R, POW_S],
-        (true, false) => &[KEYB],
-        (false, true) => &[POW_R, POW_S],
-        (false, false) => &[],
+pub(super) fn power_keys() -> Vec<i32> {
+    pill_keys(opt(Opt::Keyboard) != 0, opt(Opt::NoPillSleep) == 0, opt(Opt::NoPillHibernate) == 0 && hibernate_available(), power_shown())
+}
+
+/// The pill's order: touch keyboard, Sleep, Hibernate, Restart, Shut down; each one only when switched on.
+pub(super) fn pill_keys(keyboard: bool, sleep: bool, hibernate: bool, restart_shutdown: bool) -> Vec<i32> {
+    [(keyboard, KEYB), (sleep, POW_SL), (hibernate, POW_H), (restart_shutdown, POW_R), (restart_shutdown, POW_S)]
+        .into_iter()
+        .filter_map(|(on, k)| on.then_some(k))
+        .collect()
+}
+
+/// Windows has hibernation switched on (S4 and a hiberfil.sys); asked once, the pill is painted often.
+pub(crate) fn hibernate_available() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(winrust_common::power::can_hibernate)
+}
+
+/// Sleep at once (no question: waking up undoes it); Hibernate after a confirmation, like Restart and Shut down.
+pub(super) unsafe fn sleep_click(key: i32) {
+    if key == POW_SL {
+        thread::spawn(winrust_common::power::sleep_now); // returns only after wake-up
+        return;
+    }
+    let q = t!("Перевести компьютер в режим гибернации?", "Hibernate the computer?", ja: "コンピューターを休止状態にしますか?", pt: "Hibernar o computador?", zh: "要让计算机休眠吗？", es: "¿Hibernar el equipo?", de: "Computer in den Ruhezustand versetzen?", fr: "Mettre l’ordinateur en veille prolongée ?");
+    if MessageBoxW(BAR.load(Relaxed) as HWND, wide(q).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES {
+        let _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn();
     }
 }
 
@@ -95,7 +116,18 @@ pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
-        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        text(dc, power_glyph(k), rc, pal().text, DT_CENTER);
+    }
+}
+
+/// Segoe Fluent / MDL2 glyph of a pill button: the same moon as Start's Sleep, a clock for Hibernate (it stays put).
+pub(super) fn power_glyph(k: i32) -> &'static str {
+    match k {
+        POW_R => "\u{E777}",
+        POW_S => "\u{E7E8}",
+        POW_SL => "\u{E708}",
+        POW_H => "\u{E823}",
+        _ => "\u{E765}",
     }
 }
 
@@ -140,5 +172,24 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         let rc = cell(at, len);
         glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
         text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_keeps_its_order_and_drops_what_is_off() {
+        assert_eq!(pill_keys(true, true, true, true), [KEYB, POW_SL, POW_H, POW_R, POW_S]);
+        assert_eq!(pill_keys(false, true, false, true), [POW_SL, POW_R, POW_S]);
+        assert_eq!(pill_keys(false, false, true, false), [POW_H]);
+        assert!(pill_keys(false, false, false, false).is_empty());
+    }
+
+    #[test]
+    fn start_footer_puts_hibernate_after_sleep() {
+        assert_eq!(crate::fly::footer_power_for(true), [0, 1, crate::fly::POWER_HIBERNATE, 2, 3]);
+        assert_eq!(crate::fly::footer_power_for(false), [0, 1, 2, 3]);
     }
 }

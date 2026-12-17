@@ -809,7 +809,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             let armed = CONFIRM.get() == p as i32;
             glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
             SelectObject(dc, f_glyph);
-            text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+            text(dc, footer_glyph(p), *rc, pal().text, DT_CENTER);
         }
     }
     SelectObject(dc, f_small);
@@ -817,17 +817,19 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let hint = if let Some(Act::Power(p)) = over {
         match p {
             0 => t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
+            POWER_HIBERNATE => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée"),
             1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
             2 => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
             _ => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
         }.to_string()
     } else { match CONFIRM.get() {
         2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启", es: "Haz clic de nuevo para reiniciar", de: "Zum Neustart erneut klicken", fr: "Cliquez à nouveau pour redémarrer", tr: "Yeniden başlatmak için tekrar tıkla", tw: "再按一下以重新啟動").to_string(),
+        4 => t!("Нажмите ещё раз для гибернации", "Click again to hibernate", ja: "もう一度クリックで休止状態", pt: "Clique de novo para hibernar", zh: "再次点击以休眠", es: "Haz clic de nuevo para hibernar").to_string(),
         3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机", es: "Haz clic de nuevo para apagar", de: "Zum Herunterfahren erneut klicken", fr: "Cliquez à nouveau pour arrêter l’ordinateur", tr: "Kapatmak için tekrar tıkla", tw: "再按一下以關機").to_string(),
         _ if !note.is_empty() => note,
         _ => std::env::var("USERNAME").unwrap_or_default(),
     } };
-    text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
+    text(dc, &hint, r(24, h - 52, w - 24 - 44 * footer_power().len() as i32, h - 12), pal().dim, DT_LEFT);
 
     // Open Pinned Group overlay card + 140ms ease() expand animation
     if q.is_empty() {

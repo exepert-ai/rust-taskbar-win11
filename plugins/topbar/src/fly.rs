@@ -521,7 +521,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
-            v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
+            let keys = footer_power();
+            let n = keys.len() as i32;
+            v.extend(keys.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             if query_empty {
                 if let Some((_, _, members)) = open_group_snapshot() {
@@ -1125,6 +1127,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 2 => {
                     let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
                 }
+                POWER_HIBERNATE => {
+                    let _ = Command::new("shutdown").arg("/h").creation_flags(NO_WINDOW).spawn();
+                }
                 _ => {
                     let _ = Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
                 }
@@ -1134,6 +1139,29 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
 }
 
 pub use winrust_common::power::sleep_now;
+
+/// Start's footer button for Hibernate (`Act::Power`: 0 Lock, 1 Sleep, 2 Restart, 3 Shut down, 4 Hibernate).
+pub(super) const POWER_HIBERNATE: u8 = 4;
+
+/// The footer's power buttons from left to right: Hibernate sits after Sleep when Windows has it switched on.
+pub(super) fn footer_power() -> Vec<u8> {
+    footer_power_for(crate::hibernate_available())
+}
+
+pub(super) fn footer_power_for(hibernate: bool) -> Vec<u8> {
+    if hibernate { vec![0, 1, POWER_HIBERNATE, 2, 3] } else { vec![0, 1, 2, 3] }
+}
+
+/// Segoe glyph of a footer button.
+pub(super) fn footer_glyph(p: u8) -> &'static str {
+    match p {
+        0 => "\u{E72E}",
+        1 => "\u{E708}",
+        2 => "\u{E777}",
+        POWER_HIBERNATE => "\u{E823}",
+        _ => "\u{E7E8}",
+    }
+}
 
 // ---------- painting ----------
 
