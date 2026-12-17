@@ -17,7 +17,6 @@ const SWATCH: i32 = 22;
 const MARGIN: i32 = 8;
 const OPEN_MS: f32 = 150.0;
 const INTENT_MS: u32 = 140; // a submenu opens (or goes) after the pointer rests this long on a row
-const KEY: i32 = 3_000_000; // hover keys of the menu's rows
 /// A group with the theme's colour (no colour of its own) gets the accent dot.
 pub(super) const THEME_DOT: u32 = u32::MAX;
 /// What a rename typed into the search field is for, when it is a group's (`TILE_RENAME` holds an app's path otherwise).
@@ -900,8 +899,12 @@ unsafe fn paint_panel(dc: HDC, m: &Menu, p: &Panel, lvl: u8, hang: Option<usize>
                 }
             }
             RowKind::Cmd(_) | RowKind::Sub(_) => {
+                // the row under the pointer, the keyboard's or the open submenu's: lit at once, as in Windows' own menus
+                // (no fade: a fade of its own once shared its keys with the A-Z rows and never lit up)
                 let on = row.enabled && (over.is_some_and(|a| matches!(a, Act::SMenu(l, j, _) if l == lvl && j as usize == i)) || p.sel == Some(i) || hang == Some(i));
-                glow(dc, KEY + lvl as i32 * 1000 + i as i32, on, rr, base, hover, sc(10));
+                if on {
+                    fill(dc, rr, hover, sc(10));
+                }
                 let fg = if row.enabled { pal().text } else { mix(pal().dim, base, 0.35) };
                 let icon = RECT { left: rr.left + sc(8), right: rr.left + sc(34), ..rr };
                 let (cx, cy) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);

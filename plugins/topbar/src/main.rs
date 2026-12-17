@@ -1037,7 +1037,7 @@ fn main() {
             fly::bench(&what, frames, &report);
             return;
         }
-        // `topbar --preview quick|wifi|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
+        // `topbar --preview quick|wifi|start|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
         // at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
@@ -1077,7 +1077,12 @@ fn main() {
                 fly::menu(GetSystemMetrics(SM_CXSCREEN) / 2, Some((null_mut(), "\u{E8A5}", "Notepad".into(), sub)), items, |_| {});
                 fly::menu_closer(|_| {});
             } else {
-                fly::toggle(if p == "wifi" { fly::Kind::Wifi } else { fly::Kind::Quick });
+                // "start": Start on its own (no bar); it stays open when another window takes the focus
+                fly::toggle(match p.as_str() {
+                    "wifi" => fly::Kind::Wifi,
+                    "start" => fly::Kind::Start,
+                    _ => fly::Kind::Quick,
+                });
             }
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
