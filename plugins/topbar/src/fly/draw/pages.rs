@@ -584,6 +584,46 @@ fn subtle_hover() -> u32 {
     if style().light() { mix(pal().bg, pal().dim, 0.09) } else { mix(pal().bg, pal().text, 0.06) }
 }
 
+/// A tile of the sections style at its size: Small is the icon alone, Medium the usual tile, Wide the icon with the
+/// name beside it, Large a double-size icon over the name. Large icons load at their own size (a key with a marker
+/// after the path's NUL, which the loader does not read), so they stay sharp.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_sized_tile(dc: HDC, rc: RECT, path: &str, size: TileSize, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
+    let wpath = wide(path);
+    match size {
+        TileSize::Medium => draw_pin_tile(dc, rc, &crate::start_pins::StartItem::App(path.to_string()), apps, card, f_small, f_txt, px),
+        TileSize::Small => {
+            let ip = (px * 3 / 4).min(rc.right - rc.left - sc(8)).max(sc(12));
+            let ic = cached_icon(&wpath, px);
+            if !ic.is_null() {
+                DrawIconEx(dc, (rc.left + rc.right - ip) / 2, (rc.top + rc.bottom - ip) / 2, ic, ip, ip, 0, null_mut(), DI_NORMAL);
+            }
+        }
+        TileSize::Wide => {
+            let ic = cached_icon(&wpath, px);
+            let ix = rc.left + sc(16);
+            if !ic.is_null() {
+                DrawIconEx(dc, ix, (rc.top + rc.bottom - px) / 2, ic, px, px, 0, null_mut(), DI_NORMAL);
+            }
+            SelectObject(dc, f_txt);
+            text(dc, &app_name_for_path(apps, path), RECT { left: ix + px + sc(12), top: rc.top, right: rc.right - sc(10), bottom: rc.bottom }, pal().text, DT_LEFT);
+        }
+        TileSize::Large => {
+            let big = px * 2;
+            let mut key = wpath.clone();
+            key.extend([1u16, 'L' as u16]);
+            let ic = cached_icon(&key, big);
+            let ic = if ic.is_null() { cached_icon(&wpath, px) } else { ic };
+            if !ic.is_null() {
+                DrawIconEx(dc, (rc.left + rc.right - big) / 2, rc.top + (rc.bottom - rc.top - big) / 2 - sc(10), ic, big, big, 0, null_mut(), DI_NORMAL);
+            }
+            SelectObject(dc, f_small);
+            text(dc, &app_name_for_path(apps, path), RECT { left: rc.left + sc(10), top: rc.bottom - sc(30), right: rc.right - sc(10), bottom: rc.bottom - sc(8) }, pal().text, DT_LEFT);
+            SelectObject(dc, f_txt);
+        }
+    }
+}
+
 /// A COLORREF (0x00BBGGRR) as the RGB part of a GDI+ ARGB colour.
 fn rgb_of(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
@@ -746,7 +786,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { mix(pal().dim, pal().text, 0.6) }, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
-            StartNode::SectionTile { slot, left, top, right, bottom, .. } => {
+            StartNode::SectionTile { slot, size, left, top, right, bottom, .. } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
@@ -763,7 +803,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     fill(dc, box_rc, base, sc(8));
                 }
                 glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                draw_pin_tile(dc, rc, &crate::start_pins::StartItem::App(path.clone()), &apps, card, f_small, f_txt, px);
+                draw_sized_tile(dc, rc, path, *size, &apps, card, f_small, f_txt, px);
             }
             StartNode::PageSwitch { to_all, top, bottom } => {
                 let rc = start_node_rect(w - 24 - PAGE_SWITCH_W, *top + 2, w - 16, *bottom - 6, sy);

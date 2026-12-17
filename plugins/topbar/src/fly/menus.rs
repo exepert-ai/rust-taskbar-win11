@@ -167,6 +167,19 @@ pub(super) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
     }
     let pinned = start_pinned(path);
     if pinned {
+        // Resize: the tile's size in the sections style (Start11 / Windows 10 sizes), the current one checked
+        let sub = CreatePopupMenu();
+        let now = tile_size(path);
+        let names = [
+            t!("Маленький", "Small", ja: "小", pt: "Pequeno", zh: "小", es: "Pequeño", de: "Klein", fr: "Petite"),
+            t!("Средний", "Medium", ja: "中", pt: "Médio", zh: "中", es: "Mediano", de: "Mittel", fr: "Moyenne"),
+            t!("Широкий", "Wide", ja: "横長", pt: "Largo", zh: "宽", es: "Ancho", de: "Breit", fr: "Large"),
+            t!("Большой", "Large", ja: "大", pt: "Grande", zh: "大", es: "Grande", de: "Groß", fr: "Grande"),
+        ];
+        for (k, (size, name)) in TileSize::ALL.iter().zip(names).enumerate() {
+            AppendMenuW(sub, MF_STRING | if *size == now { MF_CHECKED } else { 0 }, 10 + k, wide(name).as_ptr());
+        }
+        AppendMenuW(m, MF_POPUP, sub as usize, wide(t!("Размер", "Resize", ja: "サイズ変更", pt: "Redimensionar", zh: "调整大小", es: "Cambiar tamaño", de: "Größe ändern", fr: "Redimensionner")).as_ptr());
         AppendMenuW(m, MF_STRING, 5, wide(t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名", es: "Cambiar nombre", de: "Umbenennen", fr: "Renommer")).as_ptr());
     }
     let mut pt = POINT { x, y };
@@ -184,6 +197,11 @@ pub(super) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
         4 => {
             start_toggle(path);
             return; // stay open, the list just changed
+        }
+        10..=13 if pinned => {
+            set_tile_size(path, TileSize::ALL[cmd as usize - 10]);
+            InvalidateRect(hw, null(), 0);
+            return; // stay open: the tile changes size in place
         }
         5 if pinned => {
             // the new name is typed into the search field: Enter keeps it (empty: the app's own name), Esc drops it

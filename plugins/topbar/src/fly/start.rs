@@ -42,7 +42,7 @@ pub(super) enum StartNode {
     /// A group's name over its apps (sections style); `item` is the group's index in `PinLayout.items`.
     GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32 },
     /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`, `src` says where it sits.
-    SectionTile { slot: usize, src: crate::start_pins::AppRef, left: i32, top: i32, right: i32, bottom: i32 },
+    SectionTile { slot: usize, src: crate::start_pins::AppRef, size: TileSize, left: i32, top: i32, right: i32, bottom: i32 },
     /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
     PageSwitch { to_all: bool, top: i32, bottom: i32 },
     PinTile { idx: usize, left: i32, top: i32, right: i32, bottom: i32 },
@@ -105,6 +105,132 @@ pub(super) fn group_tiles() -> usize {
         v @ 3..=6 => v as usize,
         _ => 4,
     }
+}
+
+/// A pinned app's tile in the sections style, Start11 / Windows 10 style. In units of half a Medium tile:
+/// Small 1x1 (icon only), Medium 2x2, Wide 4x2, Large 4x4.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TileSize {
+    Small,
+    #[default]
+    Medium,
+    Wide,
+    Large,
+}
+
+impl TileSize {
+    pub(super) const ALL: [TileSize; 4] = [TileSize::Small, TileSize::Medium, TileSize::Wide, TileSize::Large];
+
+    /// (columns, rows) in half-tile units.
+    pub(super) fn units(self) -> (usize, usize) {
+        match self {
+            TileSize::Small => (1, 1),
+            TileSize::Medium => (2, 2),
+            TileSize::Wide => (4, 2),
+            TileSize::Large => (4, 4),
+        }
+    }
+
+    fn code(self) -> char {
+        match self {
+            TileSize::Small => 's',
+            TileSize::Medium => 'm',
+            TileSize::Wide => 'w',
+            TileSize::Large => 'l',
+        }
+    }
+
+    fn from_code(c: &str) -> Option<TileSize> {
+        Some(match c.trim() {
+            "s" => TileSize::Small,
+            "m" => TileSize::Medium,
+            "w" => TileSize::Wide,
+            "l" => TileSize::Large,
+            _ => return None,
+        })
+    }
+
+    /// The largest size that fits an area `width` units wide (a Large tile in a 2-unit group shows as Medium).
+    pub(super) fn fit(self, width: usize) -> TileSize {
+        let mut s = self;
+        while s.units().0 > width.max(1) {
+            s = match s {
+                TileSize::Large | TileSize::Wide => TileSize::Medium,
+                _ => TileSize::Small,
+            };
+        }
+        s
+    }
+}
+
+/// Places tiles first-fit, row by row, in an area `width` units wide (as Windows 10 and Start11 pack a group).
+/// Returns each tile's (x, y, size as placed) in units and the number of unit rows used.
+pub(super) fn pack(sizes: &[TileSize], width: usize) -> (Vec<(usize, usize, TileSize)>, usize) {
+    let width = width.max(1);
+    let mut used: Vec<Vec<bool>> = Vec::new();
+    let mut out = Vec::with_capacity(sizes.len());
+    for &want in sizes {
+        let size = want.fit(width);
+        let (w, h) = size.units();
+        let free = |used: &Vec<Vec<bool>>, x: usize, y: usize| (y..y + h).all(|r| (x..x + w).all(|c| used.get(r).is_none_or(|row| !row[c])));
+        let mut y = 0;
+        let (px, py) = loop {
+            if let Some(x) = (0..=width - w).find(|&x| free(&used, x, y)) {
+                break (x, y);
+            }
+            y += 1;
+        };
+        while used.len() < py + h {
+            used.push(vec![false; width]);
+        }
+        for row in used.iter_mut().skip(py).take(h) {
+            row[px..px + w].fill(true);
+        }
+        out.push((px, py, size));
+    }
+    (out, used.len())
+}
+
+/// Tile sizes by lower-case path; `%APPDATA%\topbar-start-sizes.txt`, `path<TAB>s|m|w|l` per line (missing: Medium).
+static SIZES: Mutex<Option<HashMap<String, TileSize>>> = Mutex::new(None);
+
+fn sizes_file() -> PathBuf {
+    appdata_file("topbar-start-sizes.txt")
+}
+
+pub(super) fn parse_sizes(text: &str) -> HashMap<String, TileSize> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(p, c)| Some((p.trim().to_lowercase(), TileSize::from_code(c)?)))
+        .filter(|(p, s)| !p.is_empty() && *s != TileSize::Medium)
+        .collect()
+}
+
+pub(super) fn serialize_sizes(sizes: &HashMap<String, TileSize>) -> String {
+    let mut v: Vec<_> = sizes.iter().collect();
+    v.sort_by(|a, b| a.0.cmp(b.0));
+    v.into_iter().map(|(p, s)| format!("{p}\t{}\n", s.code())).collect()
+}
+
+/// Read again each time Start opens.
+pub(super) fn sizes_load() {
+    *SIZES.lock().unwrap() = Some(parse_sizes(&std::fs::read_to_string(sizes_file()).unwrap_or_default()));
+}
+
+pub(super) fn tile_size(path: &str) -> TileSize {
+    SIZES.lock().unwrap().as_ref().and_then(|m| m.get(&path.to_lowercase()).copied()).unwrap_or_default()
+}
+
+/// Keeps `size` for the pinned app at `path` (Medium is the default and is not written).
+pub(super) fn set_tile_size(path: &str, size: TileSize) {
+    let mut g = SIZES.lock().unwrap();
+    let map = g.get_or_insert_with(HashMap::new);
+    if size == TileSize::Medium {
+        map.remove(&path.to_lowercase());
+    } else {
+        map.insert(path.to_lowercase(), size);
+    }
+    let _ = std::fs::write(sizes_file(), serialize_sizes(map));
 }
 
 /// Height of a group's heading in the sections style, logical px.
@@ -325,49 +451,63 @@ pub(super) unsafe fn finish_sec_drag(w: i32, d: SecDrag, x: i32, y: i32) -> bool
     false
 }
 
-/// The Pinned section in the sections style, from logical `y`: loose apps in a full-width grid, then the groups as
-/// masonry columns, `per_group` tiles wide each (as many columns as `cols` tiles hold), every group under its heading.
-/// Returns the nodes and the `y` under them; slots are numbered as in `slots_of` (loose first, then groups in order).
-pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, per_group: usize, mut y: i32) -> (Vec<StartNode>, i32) {
+/// The Pinned section in the sections style, from logical `y`: loose apps across the whole width, then the groups as
+/// masonry columns `per_group` Medium tiles wide (as many columns as `cols` tiles hold), each under its heading. Tiles
+/// are packed by their size (`size_of(path)`), in units of half a Medium tile. Returns the nodes and the `y` under them;
+/// slots are numbered as in `slots_of` (loose first, then groups in order).
+pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, per_group: usize, size_of: &dyn Fn(&str) -> TileSize, mut y: i32) -> (Vec<StartNode>, i32) {
     use crate::start_pins::{AppRef, StartItem};
     let cols = cols.max(1);
     let per_group = per_group.clamp(1, cols);
     let tw = (w - 24) / cols as i32;
+    let (uw, uh) = (tw / 2, PIN_H / 2);
     let mut nodes = Vec::new();
     let mut slot = 0;
+    let mut place = |nodes: &mut Vec<StartNode>, refs: &[(AppRef, &str)], width: usize, left: i32, top: i32| -> i32 {
+        let sizes: Vec<TileSize> = refs.iter().map(|r| size_of(r.1)).collect();
+        let (spots, rows) = pack(&sizes, width);
+        for ((src, _), (ux, uy, size)) in refs.iter().zip(spots) {
+            let (sw, sh) = size.units();
+            let (l, t) = (left + ux as i32 * uw, top + uy as i32 * uh);
+            nodes.push(StartNode::SectionTile { slot, src: *src, size, left: l, top: t, right: l + sw as i32 * uw, bottom: t + sh as i32 * uh });
+            slot += 1;
+        }
+        rows as i32 * uh
+    };
     // loose pins: the whole width
-    let loose: Vec<usize> = (0..layout.items.len()).filter(|&i| matches!(layout.items[i], StartItem::App(_))).collect();
-    for (k, &item) in loose.iter().enumerate() {
-        let (c, row) = ((k % cols) as i32, (k / cols) as i32);
-        nodes.push(StartNode::SectionTile { slot, src: AppRef::Loose(item), left: 12 + c * tw, top: y + row * PIN_H, right: 12 + (c + 1) * tw, bottom: y + (row + 1) * PIN_H });
-        slot += 1;
-    }
-    y += loose.len().div_ceil(cols) as i32 * PIN_H;
+    let loose: Vec<(AppRef, &str)> = layout
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| if let StartItem::App(p) = it { Some((AppRef::Loose(i), p.as_str())) } else { None })
+        .collect();
+    y += place(&mut nodes, &loose, cols * 2, 12, y);
     if !loose.is_empty() {
         y += GROUP_GAP;
     }
     // groups: masonry columns
-    let groups: Vec<(usize, &String, &Vec<String>)> = layout
+    let groups: Vec<(usize, &String, Vec<(AppRef, &str)>)> = layout
         .items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| if let StartItem::Group { name, apps } = it { Some((i, name, apps)) } else { None })
+        .filter_map(|(i, it)| match it {
+            StartItem::Group { name, apps } => Some((i, name, apps.iter().enumerate().map(|(m, p)| (AppRef::Member(i, m), p.as_str())).collect())),
+            _ => None,
+        })
         .collect();
     let gcols = (cols / per_group).max(1);
     let col_w = per_group as i32 * tw;
-    let heights: Vec<i32> = groups.iter().map(|g| GROUP_HEAD_H + g.2.len().div_ceil(per_group) as i32 * PIN_H).collect();
+    let heights: Vec<i32> = groups
+        .iter()
+        .map(|g| GROUP_HEAD_H + pack(&g.2.iter().map(|r| size_of(r.1)).collect::<Vec<_>>(), per_group * 2).1 as i32 * uh)
+        .collect();
     let places = masonry(&heights, gcols);
     let mut bottom = y;
-    for ((item, name, apps), (c, top)) in groups.iter().zip(places) {
+    for ((item, name, refs), (c, top)) in groups.iter().zip(places) {
         let (left, top) = (12 + c as i32 * col_w, y + top);
         nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left, top, right: left + col_w, bottom: top + GROUP_HEAD_H });
-        for m in 0..apps.len() {
-            let (cc, row) = ((m % per_group) as i32, (m / per_group) as i32);
-            let t = top + GROUP_HEAD_H + row * PIN_H;
-            nodes.push(StartNode::SectionTile { slot, src: AppRef::Member(*item, m), left: left + cc * tw, top: t, right: left + (cc + 1) * tw, bottom: t + PIN_H });
-            slot += 1;
-        }
-        bottom = bottom.max(top + GROUP_HEAD_H + apps.len().div_ceil(per_group) as i32 * PIN_H);
+        let h = place(&mut nodes, refs, per_group * 2, left, top + GROUP_HEAD_H);
+        bottom = bottom.max(top + GROUP_HEAD_H + h);
     }
     (nodes, bottom)
 }
@@ -424,7 +564,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         }
         y += START_HEADER_H;
         if sections {
-            let (more, bottom) = section_nodes(&pins, w, cols, group_tiles(), y);
+            let (more, bottom) = section_nodes(&pins, w, cols, group_tiles(), &tile_size, y);
             nodes.extend(more);
             y = bottom;
         } else {
@@ -1480,7 +1620,7 @@ mod layout_tests {
         let layout = PinLayout::parse(SAMPLE);
         let slots = slots_of(&layout);
         assert_eq!(slots, ["C:\\a.exe", "C:\\b.exe", "C:\\t1.exe", "C:\\t2.exe", "C:\\t3.exe", "shell:AppsFolder\\Spotify!App", "C:\\m2.exe"]);
-        let (nodes, bottom) = section_nodes(&layout, 560, 2, 2, 0);
+        let (nodes, bottom) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
         let heads: Vec<&str> = nodes.iter().filter_map(|n| if let StartNode::GroupHeader { label, .. } = n { Some(label.as_str()) } else { None }).collect();
         assert_eq!(heads, ["Tools", "Music"]);
         let tiles: Vec<usize> = nodes.iter().filter_map(|n| if let StartNode::SectionTile { slot, .. } = n { Some(*slot) } else { None }).collect();
@@ -1492,7 +1632,7 @@ mod layout_tests {
     #[test]
     fn arrows_follow_the_tiles_across_sections() {
         let layout = PinLayout::parse(SAMPLE);
-        let (nodes, _) = section_nodes(&layout, 560, 2, 2, 0);
+        let (nodes, _) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
         assert_eq!(section_step(&nodes, 0, VK_RIGHT), Some(1));
         assert_eq!(section_step(&nodes, 0, VK_DOWN), Some(2), "into Tools under its heading");
         assert_eq!(section_step(&nodes, 3, VK_DOWN), Some(4), "the short last row of Tools");
@@ -1532,7 +1672,7 @@ mod layout_tests {
     fn masonry_columns_stay_inside_the_panel_without_overlaps() {
         let layout = many_groups();
         let (w, cols, per) = (1200, 12, 4);
-        let (nodes, bottom) = section_nodes(&layout, w, cols, per, 0);
+        let (nodes, bottom) = section_nodes(&layout, w, cols, per, &|_| TileSize::Medium, 0);
         let rects: Vec<(i32, i32, i32, i32)> = nodes
             .iter()
             .filter_map(|n| match *n {
@@ -1554,7 +1694,7 @@ mod layout_tests {
     #[test]
     fn up_and_down_stay_in_the_group_column() {
         let layout = many_groups();
-        let (nodes, _) = section_nodes(&layout, 1200, 8, 4, 0);
+        let (nodes, _) = section_nodes(&layout, 1200, 8, 4, &|_| TileSize::Medium, 0);
         let tile = |slot: usize| nodes.iter().find_map(|n| match *n {
             StartNode::SectionTile { slot: s, left, top, .. } if s == slot => Some((left, top)),
             _ => None,
@@ -1574,7 +1714,7 @@ mod layout_tests {
         use crate::start_pins::{AppRef, Dest};
         // items: 0 a, 1 [Tools t1 t2 t3], 2 [Music spotify m2], 3 b
         let layout = PinLayout::parse(SAMPLE);
-        let (mut nodes, _) = section_nodes(&layout, 560, 2, 2, 0);
+        let (mut nodes, _) = section_nodes(&layout, 560, 2, 2, &|_| TileSize::Medium, 0);
         nodes.insert(0, StartNode::SectionHeader { text: "Pinned", top: -34, bottom: 0 });
         let len = |i: usize| match layout.items.get(i) {
             Some(crate::start_pins::StartItem::Group { apps, .. }) => apps.len(),
@@ -1614,5 +1754,57 @@ mod layout_tests {
         assert_eq!(drop(SecSrc::Group(1), None, at(a, 0.5)), None);
         // empty space below everything
         assert_eq!(drop(t1, from, (100, 10_000)), None);
+    }
+
+    #[test]
+    fn pack_fills_first_fit_like_start11() {
+        use TileSize::*;
+        // 8 units wide: a Large (4x4), then Smalls fill the right half
+        let (spots, rows) = pack(&[Large, Small, Small, Small, Small, Medium], 8);
+        assert_eq!(spots[0], (0, 0, Large));
+        assert_eq!(&spots[1..5], &[(4, 0, Small), (5, 0, Small), (6, 0, Small), (7, 0, Small)]);
+        assert_eq!(spots[5], (4, 1, Medium));
+        assert_eq!(rows, 4);
+        // a Wide in a 2-unit area drops to Medium, a Medium in a 1-unit area to Small
+        assert_eq!(pack(&[Wide], 2).0[0].2, Medium);
+        assert_eq!(pack(&[Large], 3).0[0].2, Medium);
+        assert_eq!(pack(&[Medium], 1).0[0].2, Small);
+        // Medium tiles in a 4-unit group: two per row, as before sizes existed
+        let (spots, rows) = pack(&[Medium; 5], 4);
+        assert_eq!(spots.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(0, 0), (2, 0), (0, 2), (2, 2), (0, 4)]);
+        assert_eq!(rows, 6);
+    }
+
+    #[test]
+    fn sizes_survive_a_round_trip_and_medium_is_not_written() {
+        let sizes = parse_sizes("C:\\A.exe\tl\nC:\\b.exe\tm\nC:\\c.exe\tw\nbad\nC:\\d.exe\tz\n");
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes.get("c:\\a.exe"), Some(&TileSize::Large));
+        assert_eq!(parse_sizes(&serialize_sizes(&sizes)), sizes);
+    }
+
+    #[test]
+    fn mixed_sizes_pack_inside_their_group_without_overlaps() {
+        let layout = many_groups();
+        let size_of = |p: &str| match p.len() % 4 {
+            0 => TileSize::Small,
+            1 => TileSize::Wide,
+            2 => TileSize::Large,
+            _ => TileSize::Medium,
+        };
+        let (nodes, bottom) = section_nodes(&layout, 1200, 12, 4, &size_of, 0);
+        let rects: Vec<(i32, i32, i32, i32)> = nodes
+            .iter()
+            .filter_map(|n| match *n {
+                StartNode::SectionTile { left, top, right, bottom, .. } | StartNode::GroupHeader { left, top, right, bottom, .. } => Some((left, top, right, bottom)),
+                _ => None,
+            })
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            assert!(a.0 >= 12 && a.2 <= 1200 - 12 && a.3 <= bottom, "inside: {a:?}");
+            for b in &rects[i + 1..] {
+                assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1, "{a:?} overlaps {b:?}");
+            }
+        }
     }
 }

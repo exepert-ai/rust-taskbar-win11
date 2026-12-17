@@ -870,6 +870,7 @@ pub fn toggle(k: Kind) {
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 names_load();
+                sizes_load();
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);
                 TILE_RENAME.set(None);
