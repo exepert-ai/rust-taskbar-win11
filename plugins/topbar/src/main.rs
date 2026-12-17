@@ -1009,6 +1009,22 @@ fn main() {
             screenshot();
             return;
         }
+        // `topbar --bench start [frames] [report]`: Start's frames timed off screen, with this user's pins (fly/bench.rs)
+        if let Some(what) = std::env::args().skip_while(|a| a != "--bench").nth(1) {
+            SetProcessDPIAware();
+            let dc = GetDC(null_mut());
+            SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+            ReleaseDC(null_mut(), dc);
+            let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
+            inp.GdiplusVersion = 1;
+            GdiplusStartup(&mut tok, &inp, null_mut());
+            fly::init(GetModuleHandleW(null()));
+            let rest: Vec<String> = std::env::args().skip_while(|a| a != "--bench").skip(2).collect();
+            let frames = rest.first().and_then(|f| f.parse().ok()).unwrap_or(600);
+            let report = rest.get(1).cloned().unwrap_or_else(|| std::env::temp_dir().join("topbar-bench.txt").to_string_lossy().into_owned());
+            fly::bench(&what, frames, &report);
+            return;
+        }
         // `topbar --preview quick|wifi|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
         // at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {

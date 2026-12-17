@@ -1,0 +1,161 @@
+//! topbar: `topbar --bench start [frames] [report]` draws Start off screen with the user's own pins, sizes and folds,
+//! folding a group and moving the hover now and then, and writes how long the frames took, part by part. It never
+//! touches the running bar or the user's files. Paint code marks its parts with `lap()`, which does nothing outside it.
+
+use super::*;
+use std::time::{Duration, Instant};
+
+thread_local! {
+    // while benchmarking: when the last lap ended, and the time each part took so far (ms)
+    static PROF: RefCell<Option<(Instant, Vec<(&'static str, f64)>)>> = const { RefCell::new(None) };
+    // the benchmark keeps every change in memory (folds are not written to the user's files)
+    pub(super) static NO_SAVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The time since the last lap goes to `part` (nothing at all unless benchmarking).
+pub(super) fn lap(part: &'static str) {
+    PROF.with_borrow_mut(|p| {
+        if let Some((t, v)) = p {
+            let now = Instant::now();
+            let ms = (now - *t).as_secs_f64() * 1000.0;
+            *t = now;
+            match v.iter_mut().find(|e| e.0 == part) {
+                Some(e) => e.1 += ms,
+                None => v.push((part, ms)),
+            }
+        }
+    });
+}
+
+/// The `q` quantile (0..1) of sorted `v`.
+fn quantile(v: &[f64], q: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v[((v.len() - 1) as f64 * q).round() as usize]
+}
+
+/// A summary line of frame times (ms).
+pub(super) fn summary(times: &[f64]) -> String {
+    let mut v = times.to_vec();
+    v.sort_by(f64::total_cmp);
+    let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+    format!("mean {mean:.2}  p50 {:.2}  p95 {:.2}  max {:.2}", quantile(&v, 0.5), quantile(&v, 0.95), quantile(&v, 1.0))
+}
+
+pub fn bench(what: &str, frames: usize, report: &str) {
+    if what != "start" {
+        return;
+    }
+    unsafe {
+        NO_SAVE.set(true);
+        load_apps();
+        pinned_load();
+        names_load();
+        sizes_load();
+        collapsed_load();
+        let (w, h) = size(Kind::Start);
+        let cr = RECT { left: 0, top: 0, right: sc(w), bottom: sc(h) };
+        let screen = GetDC(null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, cr.right, cr.bottom);
+        let old = SelectObject(mem, bmp);
+        // icons as Start would have them: render, let the worker load what it asked for, again until it settles
+        enqueue_missing_icons();
+        let t0 = Instant::now();
+        let mut quiet = 0;
+        while t0.elapsed() < Duration::from_secs(30) && quiet < 25 {
+            render(mem, cr, Kind::Start);
+            std::thread::sleep(Duration::from_millis(120));
+            quiet = if drain_ready_icons() { 0 } else { quiet + 1 };
+        }
+        // the frames: a group folds or unfolds every 40, the hover moves every 7
+        let groups: Vec<String> = PIN_LAYOUT.lock().unwrap().items.iter().filter_map(|it| if let crate::start_pins::StartItem::Group { name, .. } = it { Some(name.clone()) } else { None }).collect();
+        let layout = start_layout(w);
+        let hovers: Vec<Act> = layout.nodes.iter().filter_map(|n| match *n {
+            StartNode::SectionTile { slot, .. } => Some(Act::PinSlot(slot)),
+            StartNode::GroupHeader { item, .. } => Some(Act::GroupHead(item)),
+            _ => None,
+        }).collect();
+        let mut times = Vec::with_capacity(frames);
+        let mut parts: Vec<(&'static str, f64)> = Vec::new();
+        for i in 0..frames {
+            if i % 40 == 0 && !groups.is_empty() {
+                toggle_fold(&groups[(i / 40) % groups.len()]);
+            }
+            if i % 7 == 0 && !hovers.is_empty() {
+                OVER.set(Some(hovers[(i / 7) % hovers.len()]));
+            }
+            PROF.set(Some((Instant::now(), Vec::new())));
+            let t = Instant::now();
+            render(mem, cr, Kind::Start);
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+            if let Some((_, v)) = PROF.take() {
+                for (k, ms) in v {
+                    match parts.iter_mut().find(|e| e.0 == k) {
+                        Some(e) => e.1 += ms,
+                        None => parts.push((k, ms)),
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(4)); // folds and fades move in real time between frames
+        }
+        let mut out = format!(
+            "Start bench: {w} x {h} logical px at {:.0} % ({} x {} px), {frames} frames, {} pinned groups, sections style {}\r\nframe ms: {}\r\nparts (mean ms per frame):\r\n",
+            SCALE.get() * 100.0,
+            cr.right,
+            cr.bottom,
+            groups.len(),
+            sections_mode(),
+            summary(&times)
+        );
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (k, ms) in parts {
+            out.push_str(&format!("  {k:<12} {:.3}\r\n", ms / frames.max(1) as f64));
+        }
+        out.push_str(&frame_clock_report());
+        let _ = std::fs::write(report, out);
+        // the last frame, to look at
+        save_png(mem, bmp, cr, &format!("{report}.png"));
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+    }
+}
+
+/// How often the frame clock ticks on this PC (filled in with the clock itself).
+fn frame_clock_report() -> String {
+    String::new()
+}
+
+/// The bitmap as a PNG through GDI+ (for a look at what was measured).
+unsafe fn save_png(_dc: HDC, bmp: HBITMAP, _cr: RECT, path: &str) {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    let mut img: *mut GpBitmap = null_mut();
+    if GdipCreateBitmapFromHBITMAP(bmp, null_mut(), &mut img) != 0 || img.is_null() {
+        return;
+    }
+    // the PNG encoder's CLSID: {557CF406-1A04-11D3-9A73-0000F81EF32E}
+    let png = windows_sys::core::GUID { data1: 0x557C_F406, data2: 0x1A04, data3: 0x11D3, data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E] };
+    GdipSaveImageToFile(img as *mut GpImage, wide(path).as_ptr(), &png, null());
+    GdipDisposeImage(img as *mut GpImage);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantiles_and_summary() {
+        assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0, 5.0], 0.5), 3.0);
+        assert_eq!(quantile(&[], 0.5), 0.0);
+        assert_eq!(summary(&[2.0, 1.0, 3.0]), "mean 2.00  p50 2.00  p95 3.00  max 3.00");
+    }
+
+    #[test]
+    fn laps_do_nothing_outside_a_benchmark() {
+        lap("x");
+        assert!(PROF.with_borrow(|p| p.is_none()));
+    }
+}

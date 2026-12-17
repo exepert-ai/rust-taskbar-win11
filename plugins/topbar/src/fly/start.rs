@@ -305,6 +305,11 @@ pub(super) fn is_collapsed(name: &str) -> bool {
 
 fn set_collapsed(name: &str, on: bool) {
     let mut g = COLLAPSED.lock().unwrap();
+    if NO_SAVE.get() {
+        let set = g.get_or_insert_with(HashSet::new);
+        if on { set.insert(name.to_lowercase()) } else { set.remove(&name.to_lowercase()) };
+        return; // the benchmark: in memory only
+    }
     let set = g.get_or_insert_with(HashSet::new);
     if on {
         set.insert(name.to_lowercase());

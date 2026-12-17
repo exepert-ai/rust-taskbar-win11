@@ -7,6 +7,9 @@ mod calendar;
 mod tiles;
 mod menus;
 mod draw;
+mod bench; // `--bench start`: Start's frames timed off screen
+pub(crate) use bench::bench;
+use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -16,7 +19,7 @@ use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
 use menus::app_menu; // ours, not the bar's of the same name
-use draw::paint; // ours, not the bar's of the same name
+use draw::{paint, render}; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{

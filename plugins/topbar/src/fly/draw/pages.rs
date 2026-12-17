@@ -758,7 +758,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let px = icon_px();
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
+    lap("chrome");
     let layout = start_layout(w);
+    lap("layout");
     let sy = SCROLL_Y.get();
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
@@ -808,7 +810,15 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     }
 
     let now = now_ms();
+    lap("prep");
+    let mut part: &'static str = "prep";
     for node in &layout.nodes {
+        lap(part);
+        part = match node {
+            StartNode::GroupHeader { .. } => "cards",
+            StartNode::SectionTile { .. } | StartNode::PinTile { .. } => "tiles",
+            _ => "rows",
+        };
         match node {
             StartNode::SectionHeader { text: heading, top, bottom } => {
                 let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
@@ -1080,6 +1090,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         }
     }
 
+    lap(part);
     // Floating ghost tile for active drag-and-drop
     if q.is_empty() {
         if let Some(d) = active_drag {
