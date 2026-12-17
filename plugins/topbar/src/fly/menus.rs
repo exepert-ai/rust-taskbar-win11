@@ -165,6 +165,10 @@ pub(super) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
             AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
         }
     }
+    let pinned = start_pinned(path);
+    if pinned {
+        AppendMenuW(m, MF_STRING, 5, wide(t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名", es: "Cambiar nombre", de: "Umbenennen", fr: "Renommer")).as_ptr());
+    }
     let mut pt = POINT { x, y };
     ClientToScreen(hw, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
@@ -180,6 +184,12 @@ pub(super) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
         4 => {
             start_toggle(path);
             return; // stay open, the list just changed
+        }
+        5 if pinned => {
+            // the new name is typed into the search field: Enter keeps it (empty: the app's own name), Esc drops it
+            TILE_RENAME.set(Some((path.to_string(), String::new())));
+            InvalidateRect(hw, null(), 0);
+            return;
         }
         _ => return,
     }

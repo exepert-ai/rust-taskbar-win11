@@ -244,8 +244,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame }
-pub(crate) const OPTS: [(Opt, &str); 34] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage }
+pub(crate) const OPTS: [(Opt, &str); 39] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -280,6 +280,11 @@ pub(crate) const OPTS: [(Opt, &str); 34] = [
     (Opt::NoPillSleep, "topbar-no-pill-sleep.txt"), // 1: no Sleep button in the pill by the clock
     (Opt::NoPillHibernate, "topbar-no-pill-hibernate.txt"), // 1: no Hibernate button in the pill
     (Opt::SideBarSame, "topbar-side-same.txt"), // 1: bars on other screens list the main bar's buttons in its order
+    (Opt::StartCols, "topbar-start-columns.txt"), // 0: 6; else 4..=8 tiles per row
+    (Opt::StartWidth, "topbar-start-width.txt"), // 0 normal (560), 1 wide (720), 2 extra wide (900)
+    (Opt::StartHeight, "topbar-start-height.txt"), // 0 normal (640), 1 tall (820), 2 all the room above the bar
+    (Opt::StartGroupStyle, "topbar-start-group-style.txt"), // 0 folder tiles, 1 sections with a heading
+    (Opt::StartAllPage, "topbar-start-all-page.txt"), // 1: the A-Z list on its own page behind "All apps"
 ];
 
 thread_local! {

@@ -634,18 +634,38 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
     SelectObject(dc, f_txt);
     let q = QUERY.with_borrow(|q| q.clone());
-    if q.is_empty() {
+    let renaming = TILE_RENAME.with_borrow(|r| r.clone());
+    if let Some((path, buf)) = &renaming {
+        // renaming a pinned app: the field holds the new name, the old one is the placeholder
+        let field = r(20, 20, w - 20, 56);
+        fill(dc, field, pal().accent, sc(36));
+        fill(dc, inset(field, sc(1).max(1)), card, sc(36));
+        let old = APPS.lock().map(|a| app_name_for_path(&a, path)).unwrap_or_default();
+        if buf.is_empty() {
+            text(dc, &tf!("Новое имя для «{}» · Enter, Esc", "New name for “{}” · Enter, Esc", old), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
+        } else {
+            text(dc, buf, r(64, 20, w - 64, 56), pal().text, DT_LEFT);
+        }
+        let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if !buf.is_empty() {
+            DrawTextW(dc, wide(buf).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        }
+        let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
+        fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(2).max(1), bottom: sc(48) }, pal().accent, 0);
+    } else if q.is_empty() {
         text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
     } else {
         text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
     }
     // a still caret: shows where the typing goes (#235)
-    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if !q.is_empty() {
-        DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    if renaming.is_none() {
+        let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if !q.is_empty() {
+            DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        }
+        let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
+        fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
     }
-    let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
-    fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
     if let Some(&(kr, ka)) = rs.iter().find(|(_, a)| *a == Act::Keyboard) {
         g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
         SelectObject(dc, f_glyph);
@@ -676,6 +696,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let hov = subtle_hover();
     let f = filtered();
     let pin_items = PIN_LAYOUT.lock().unwrap().items.clone();
+    let slots = if sections_mode() { pin_slots() } else { Vec::new() };
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
     let apps = APPS.lock().unwrap();
 
@@ -703,6 +724,45 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 }
                 SelectObject(dc, f_semi);
                 text(dc, heading, rc, pal().text, DT_LEFT);
+                SelectObject(dc, f_txt);
+            }
+            StartNode::GroupHeader { label, top, bottom } => {
+                let rc = start_node_rect(24, *top + 4, w - 24, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
+                }
+                SelectObject(dc, f_label);
+                text(dc, label, rc, mix(pal().dim, pal().text, 0.6), DT_LEFT);
+                SelectObject(dc, f_txt);
+            }
+            StartNode::SectionTile { slot, left, top, right, bottom } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
+                }
+                let Some(path) = slots.get(*slot) else { continue };
+                let box_rc = tile_inset(rc);
+                let sel = *slot == SEL.get();
+                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                if sel {
+                    fill(dc, box_rc, base, sc(8));
+                }
+                glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                draw_pin_tile(dc, rc, &crate::start_pins::StartItem::App(path.clone()), &apps, card, f_small, f_txt, px);
+            }
+            StartNode::PageSwitch { to_all, top, bottom } => {
+                let rc = start_node_rect(w - 24 - PAGE_SWITCH_W, *top + 2, w - 16, *bottom - 6, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
+                }
+                glow(dc, 5_000_000, over == Some(Act::AllPage), rc, pal().bg, hov, sc(8));
+                SelectObject(dc, f_small);
+                let label = if *to_all {
+                    t!("Все приложения ›", "All apps ›", ja: "すべてのアプリ ›", pt: "Todos os apps ›", zh: "所有应用 ›", es: "Todas las apps ›", de: "Alle Apps ›", fr: "Toutes les apps ›")
+                } else {
+                    t!("‹ Назад", "‹ Back", ja: "‹ 戻る", pt: "‹ Voltar", zh: "‹ 返回", es: "‹ Atrás", de: "‹ Zurück", fr: "‹ Retour")
+                };
+                text(dc, label, rc, pal().text, DT_CENTER);
                 SelectObject(dc, f_txt);
             }
             StartNode::LetterHeader { label, top, bottom } => {

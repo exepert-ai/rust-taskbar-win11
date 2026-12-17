@@ -35,10 +35,16 @@ pub(super) const GROUP_TITLE_H: i32 = 48;
 pub(super) const GROUP_ANIM_MS: f32 = 140.0;
 pub(super) const TILE_GLIDE_MS: f32 = 150.0;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum StartNode {
     SectionHeader { text: &'static str, top: i32, bottom: i32 },
     LetterHeader { label: String, top: i32, bottom: i32 },
+    /// A group's name over its apps (sections style).
+    GroupHeader { label: String, top: i32, bottom: i32 },
+    /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`.
+    SectionTile { slot: usize, left: i32, top: i32, right: i32, bottom: i32 },
+    /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
+    PageSwitch { to_all: bool, top: i32, bottom: i32 },
     PinTile { idx: usize, left: i32, top: i32, right: i32, bottom: i32 },
     AppRow { idx: usize, left: i32, top: i32, right: i32, bottom: i32, tile: bool },
 }
@@ -60,7 +66,98 @@ pub(super) fn list_y() -> i32 {
 /// scale) the panel began above the top of the screen and the search field was gone (#474). Never under three rows.
 pub(super) fn start_h() -> i32 {
     let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
-    room.min(640).max(list_y() + LIST_H * 3 + START_FOOT)
+    let want = match crate::opt(crate::Opt::StartHeight) {
+        1 => 820,
+        2 => room,
+        _ => 640,
+    };
+    room.min(want).max(list_y() + LIST_H * 3 + START_FOOT)
+}
+
+/// Start's width in logical px: the bar's "Width" choice, never wider than the screen (a portrait one is 1080 px).
+pub(super) fn start_w() -> i32 {
+    let screen = (unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32 / SCALE.get()) as i32 - 16;
+    let want = match crate::opt(crate::Opt::StartWidth) {
+        1 => 720,
+        2 => 900,
+        _ => 560,
+    };
+    want.min(screen).max(400)
+}
+
+/// Width of "All apps ›" / "‹ Back" at the right end of a section heading, logical px.
+pub(super) const PAGE_SWITCH_W: i32 = 110;
+
+/// Groups drawn as a heading with their apps under it, instead of folder tiles (the bar's "Pinned groups" choice).
+pub(super) fn sections_mode() -> bool {
+    crate::opt(crate::Opt::StartGroupStyle) == 1
+}
+
+/// "A-Z list on its own page", while nothing is typed: typing still searches everything.
+pub(super) fn page_mode() -> bool {
+    crate::opt(crate::Opt::StartAllPage) != 0 && QUERY.with_borrow(|q| q.is_empty())
+}
+
+/// In the sections style every pinned app is one tile: the loose ones first, then each group's apps in order.
+pub(super) fn pin_slots() -> Vec<String> {
+    slots_of(&PIN_LAYOUT.lock().unwrap())
+}
+
+pub(super) fn slots_of(layout: &crate::start_pins::PinLayout) -> Vec<String> {
+    use crate::start_pins::StartItem;
+    let loose = layout.items.iter().filter_map(|it| if let StartItem::App(p) = it { Some(p.clone()) } else { None });
+    let grouped = layout.items.iter().flat_map(|it| if let StartItem::Group { apps, .. } = it { apps.clone() } else { Vec::new() });
+    loose.chain(grouped).collect()
+}
+
+/// Arrow keys among the section tiles, by where the tiles sit (rows end early at each group): Left/Right step along,
+/// Up/Down go to the nearest tile in the row above or below. None when there is no tile that way.
+pub(super) fn section_step(nodes: &[StartNode], cur: usize, key: u16) -> Option<usize> {
+    let tiles: Vec<(usize, i32, i32)> = nodes
+        .iter()
+        .filter_map(|n| if let StartNode::SectionTile { slot, left, top, right, .. } = *n { Some((slot, (left + right) / 2, top)) } else { None })
+        .collect();
+    let &(_, cx, cy) = tiles.iter().find(|t| t.0 == cur)?;
+    match key {
+        VK_LEFT => cur.checked_sub(1),
+        VK_RIGHT => tiles.iter().any(|t| t.0 == cur + 1).then_some(cur + 1),
+        VK_UP | VK_DOWN => {
+            let row = if key == VK_UP {
+                tiles.iter().filter(|t| t.2 < cy).map(|t| t.2).max()?
+            } else {
+                tiles.iter().filter(|t| t.2 > cy).map(|t| t.2).min()?
+            };
+            tiles.iter().filter(|t| t.2 == row).min_by_key(|t| (t.1 - cx).abs()).map(|t| t.0)
+        }
+        _ => None,
+    }
+}
+
+/// The Pinned section in the sections style, from logical `y`: loose apps in a grid, then for every group its heading
+/// and its apps in a grid. Returns the nodes and the `y` under them; slots are numbered as in `slots_of`.
+pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, mut y: i32) -> (Vec<StartNode>, i32) {
+    use crate::start_pins::StartItem;
+    let cw = (w - 24) / cols as i32;
+    let mut nodes = Vec::new();
+    let mut slot = 0;
+    let grid = |nodes: &mut Vec<StartNode>, n: usize, y: &mut i32, slot: &mut usize| {
+        for k in 0..n {
+            let (c, row) = ((k % cols) as i32, (k / cols) as i32);
+            nodes.push(StartNode::SectionTile { slot: *slot, left: 12 + c * cw, top: *y + row * PIN_H, right: 12 + (c + 1) * cw, bottom: *y + (row + 1) * PIN_H });
+            *slot += 1;
+        }
+        *y += n.div_ceil(cols) as i32 * PIN_H;
+    };
+    let loose = layout.items.iter().filter(|it| matches!(it, StartItem::App(_))).count();
+    grid(&mut nodes, loose, &mut y, &mut slot);
+    for it in &layout.items {
+        if let StartItem::Group { name, apps } = it {
+            nodes.push(StartNode::GroupHeader { label: name.clone(), top: y, bottom: y + LETTER_H + 6 });
+            y += LETTER_H + 6;
+            grid(&mut nodes, apps.len(), &mut y, &mut slot);
+        }
+    }
+    (nodes, y)
 }
 
 pub(super) fn start_vp_bottom() -> i32 {
@@ -91,48 +188,66 @@ pub(super) fn letter_bucket(name: &str) -> String {
 pub(super) fn start_layout(w: i32) -> StartLayout {
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
     let grid_all = all_grid();
-    let pin_count = if query_empty { PIN_LAYOUT.lock().unwrap().items.len() } else { 0 };
-    let f = filtered();
+    let cols = grid_cols();
+    let paged = page_mode();
+    let on_all = paged && ALL_PAGE.get();
+    let sections = sections_mode();
+    let pins = PIN_LAYOUT.lock().unwrap().clone();
+    let pins_shown = query_empty && !on_all;
+    let pin_count = if !pins_shown { 0 } else if sections { slots_of(&pins).len() } else { pins.items.len() };
+    // with the A-Z list on its own page, the Pinned page has no list and the A-Z page no pins
+    let f = if paged && !on_all { Vec::new() } else { filtered() };
     let app_count = f.len();
     let mut nodes = Vec::with_capacity(pin_count + app_count + 32);
     let mut y = 0;
 
-    if query_empty && pin_count > 0 {
+    if pins_shown && (pin_count > 0 || paged) {
         nodes.push(StartNode::SectionHeader {
             text: t!("Закреплённые", "Pinned", ja: "ピン留め済み", pt: "Fixados", zh: "已固定", es: "Anclados", de: "Angeheftet", fr: "Épinglés", tr: "Sabitlenenler", tw: "已釘選"),
             top: y,
             bottom: y + START_HEADER_H,
         });
-        y += START_HEADER_H;
-        let cw = (w - 24) / GRID_COLS as i32;
-        for idx in 0..pin_count {
-            let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
-            nodes.push(StartNode::PinTile {
-                idx,
-                left: 12 + c * cw,
-                top: y + row * PIN_H,
-                right: 12 + (c + 1) * cw,
-                bottom: y + (row + 1) * PIN_H,
-            });
+        if paged {
+            nodes.push(StartNode::PageSwitch { to_all: true, top: y, bottom: y + START_HEADER_H });
         }
-        let pin_rows = pin_count.div_ceil(GRID_COLS) as i32;
-        y += pin_rows * PIN_H;
+        y += START_HEADER_H;
+        if sections {
+            let (more, bottom) = section_nodes(&pins, w, cols, y);
+            nodes.extend(more);
+            y = bottom;
+        } else {
+            let cw = (w - 24) / cols as i32;
+            for idx in 0..pin_count {
+                let (c, row) = ((idx % cols) as i32, (idx / cols) as i32);
+                nodes.push(StartNode::PinTile {
+                    idx,
+                    left: 12 + c * cw,
+                    top: y + row * PIN_H,
+                    right: 12 + (c + 1) * cw,
+                    bottom: y + (row + 1) * PIN_H,
+                });
+            }
+            y += pin_count.div_ceil(cols) as i32 * PIN_H;
+        }
         y += SECTION_GAP;
     }
 
-    if query_empty {
+    if query_empty && (!paged || on_all) {
         nodes.push(StartNode::SectionHeader {
             text: t!("Все", "All", ja: "すべて", pt: "Todos", zh: "全部", es: "Todo", de: "Alle", fr: "Tout", tr: "Tümü", tw: "全部"),
             top: y,
             bottom: y + START_HEADER_H,
         });
+        if on_all {
+            nodes.push(StartNode::PageSwitch { to_all: false, top: y, bottom: y + START_HEADER_H });
+        }
         y += START_HEADER_H;
     }
 
     if grid_all {
-        let cw = (w - 24) / GRID_COLS as i32;
+        let cw = (w - 24) / grid_cols() as i32;
         for idx in 0..app_count {
-            let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
+            let (c, row) = ((idx % grid_cols()) as i32, (idx / grid_cols()) as i32);
             nodes.push(StartNode::AppRow {
                 idx,
                 left: 12 + c * cw,
@@ -142,7 +257,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                 tile: true,
             });
         }
-        y += app_count.div_ceil(GRID_COLS) as i32 * GRID_H;
+        y += app_count.div_ceil(grid_cols()) as i32 * GRID_H;
     } else if query_empty {
         let apps = APPS.lock().unwrap();
         let open_folder = OPEN_GROUP.lock().unwrap().clone();
@@ -214,19 +329,26 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
     if is_lr && !in_pin && !layout.all_grid {
         return false;
     }
-    let next = if in_pin {
+    let cols = grid_cols();
+    let next = if in_pin && sections_mode() {
+        section_step(&layout.nodes, cur, wp as u16).unwrap_or(match wp as u16 {
+            VK_DOWN if layout.app_count > 0 => layout.pin_count,
+            VK_RIGHT => (cur + 1).min(total - 1),
+            _ => cur,
+        })
+    } else if in_pin {
         match wp as u16 {
             VK_LEFT => cur.saturating_sub(1),
             VK_RIGHT => (cur + 1).min(total - 1),
-            VK_UP => cur.saturating_sub(GRID_COLS),
+            VK_UP => cur.saturating_sub(cols),
             VK_DOWN => {
-                if cur + GRID_COLS < layout.pin_count {
-                    cur + GRID_COLS
-                } else if cur / GRID_COLS < (layout.pin_count - 1) / GRID_COLS {
+                if cur + cols < layout.pin_count {
+                    cur + cols
+                } else if cur / cols < (layout.pin_count - 1) / cols {
                     layout.pin_count - 1
                 } else if layout.app_count > 0 {
                     if layout.all_grid {
-                        layout.pin_count + (cur % GRID_COLS).min(layout.app_count - 1)
+                        layout.pin_count + (cur % cols).min(layout.app_count - 1)
                     } else {
                         layout.pin_count
                     }
@@ -242,12 +364,12 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
             match wp as u16 {
                 VK_LEFT => cur.saturating_sub(1),
                 VK_RIGHT => (cur + 1).min(total - 1),
-                VK_DOWN => (cur + GRID_COLS).min(total - 1),
+                VK_DOWN => (cur + cols).min(total - 1),
                 VK_UP => {
-                    if ai >= GRID_COLS {
-                        cur - GRID_COLS
+                    if ai >= cols {
+                        cur - cols
                     } else if layout.pin_count > 0 {
-                        let last_row_start = ((layout.pin_count - 1) / GRID_COLS) * GRID_COLS;
+                        let last_row_start = ((layout.pin_count - 1) / cols) * cols;
                         (last_row_start + ai).min(layout.pin_count - 1)
                     } else {
                         0
@@ -266,6 +388,7 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
     SEL.set(next);
     let bounds = layout.nodes.iter().find_map(|n| match *n {
         StartNode::PinTile { idx, top, bottom, .. } if next < layout.pin_count && idx == next => Some((top, bottom)),
+        StartNode::SectionTile { slot, top, bottom, .. } if next < layout.pin_count && slot == next => Some((top, bottom)),
         StartNode::AppRow { idx, top, bottom, .. } if next >= layout.pin_count && idx == next - layout.pin_count => Some((top, bottom)),
         _ => None,
     });
@@ -286,10 +409,17 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
 
 /// Activates the currently selected Start item on Enter (Pinned app/group or All app/folder).
 pub(super) unsafe fn activate_start_sel(w: i32) -> bool {
-    let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let pin_count = if query_empty { PIN_LAYOUT.lock().unwrap().items.len() } else { 0 };
+    let pin_count = start_layout(w).pin_count;
     let sel = SEL.get();
-    if sel < pin_count {
+    if sel < pin_count && sections_mode() {
+        match pin_slots().get(sel).cloned() {
+            Some(path) => {
+                launch_path(&path);
+                true
+            }
+            None => false,
+        }
+    } else if sel < pin_count {
         activate_pin_item(w, sel)
     } else {
         launch(sel - pin_count)
@@ -685,7 +815,54 @@ pub(super) fn filtered() -> Vec<usize> {
 }
 
 /// Display name for a pinned path: matches an installed Start app when known, else the capitalized file stem.
+/// Names given to pinned apps (right-click → Rename), by lower-case path; `%APPDATA%\topbar-start-names.txt`, one
+/// `path<TAB>name` per line, so the pin file keeps the format PR #669 defines.
+static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+fn names_file() -> PathBuf {
+    appdata_file("topbar-start-names.txt")
+}
+
+pub(super) fn parse_names(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(p, n)| (p.trim().to_lowercase(), n.trim().to_string()))
+        .filter(|(p, n)| !p.is_empty() && !n.is_empty())
+        .collect()
+}
+
+pub(super) fn serialize_names(names: &HashMap<String, String>) -> String {
+    let mut v: Vec<_> = names.iter().collect();
+    v.sort();
+    v.into_iter().map(|(p, n)| format!("{p}\t{n}\n")).collect()
+}
+
+/// Read again each time Start opens (another bar or a hand edit may have changed it).
+pub(super) fn names_load() {
+    *NAMES.lock().unwrap() = Some(parse_names(&std::fs::read_to_string(names_file()).unwrap_or_default()));
+}
+
+pub(super) fn custom_name(path: &str) -> Option<String> {
+    NAMES.lock().unwrap().as_ref()?.get(&path.to_lowercase()).cloned()
+}
+
+/// Keeps `name` for the pinned app at `path`; an empty name gives it back its own.
+pub(super) fn set_custom_name(path: &str, name: &str) {
+    let mut g = NAMES.lock().unwrap();
+    let map = g.get_or_insert_with(HashMap::new);
+    let (key, name) = (path.to_lowercase(), name.trim().replace(['\t', '\r', '\n'], " "));
+    if name.is_empty() {
+        map.remove(&key);
+    } else {
+        map.insert(key, name);
+    }
+    let _ = std::fs::write(names_file(), serialize_names(map));
+}
+
 pub(super) fn app_name_for_path(apps: &[AppEntry], path: &str) -> String {
+    if let Some(n) = custom_name(path) {
+        return n;
+    }
     if let Some(a) = apps.iter().find(|a| a.path_str.eq_ignore_ascii_case(path)) {
         return a.name.clone();
     }
@@ -788,10 +965,10 @@ fn top_drop_hit(pin_layout: &crate::start_pins::PinLayout, w: i32, from: usize, 
     }
     let dragged_is_group = matches!(pin_layout.items.get(from), Some(crate::start_pins::StartItem::Group { .. }));
     let sy = SCROLL_Y.get();
-    let cw = (w - 24) / GRID_COLS as i32;
+    let cw = (w - 24) / grid_cols() as i32;
     let pin_top = START_HEADER_H;
     for idx in 0..pin_layout.items.len() {
-        let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
+        let (c, row) = ((idx % grid_cols()) as i32, (idx / grid_cols()) as i32);
         let rc = start_node_rect(12 + c * cw, pin_top + row * PIN_H, 12 + (c + 1) * cw, pin_top + (row + 1) * PIN_H, sy);
         if pt_in_rect(rc, pt.0, pt.1) {
             let action = crate::start_pins::classify_drop(dragged_is_group, from, idx, pt.0 - rc.left, rc.right - rc.left);
@@ -861,9 +1038,9 @@ pub(super) unsafe fn live_pin_drag(d: &mut PinDrag) {
             }
             let now = now_ms();
             let sy = SCROLL_Y.get();
-            let cw = (w - 24) / GRID_COLS as i32;
+            let cw = (w - 24) / grid_cols() as i32;
             let slot_xy = |idx: usize| -> (i32, i32) {
-                let (c, row) = ((idx % GRID_COLS) as i32, (idx / GRID_COLS) as i32);
+                let (c, row) = ((idx % grid_cols()) as i32, (idx / grid_cols()) as i32);
                 let rc = start_node_rect(12 + c * cw, START_HEADER_H + row * PIN_H, 12 + (c + 1) * cw, START_HEADER_H + (row + 1) * PIN_H, sy);
                 (rc.left, rc.top)
             };
@@ -1017,7 +1194,7 @@ pub(super) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i32) {
                 None if y >= sc(list_y()) && y < sc(start_vp_bottom()) && !layout.items.is_empty() => {
                     let sy = SCROLL_Y.get();
                     let pin_top = sc(list_y() + START_HEADER_H - sy);
-                    let pin_bot = sc(list_y() + START_HEADER_H + layout.items.len().div_ceil(GRID_COLS) as i32 * PIN_H - sy);
+                    let pin_bot = sc(list_y() + START_HEADER_H + layout.items.len().div_ceil(grid_cols()) as i32 * PIN_H - sy);
                     if y >= pin_top && y < pin_bot {
                         let last = layout.items.len() - 1;
                         layout.reorder_top(from, last)
@@ -1071,5 +1248,53 @@ pub(super) unsafe fn finish_pin_drag(hw: HWND, d: PinDrag, x: i32, y: i32) {
     }
     if FLY.get().is_some() {
         InvalidateRect(hw, null(), 0);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::start_pins::PinLayout;
+
+    const SAMPLE: &str = "C:\\a.exe\n[Tools]\n  C:\\t1.exe\n  C:\\t2.exe\n  C:\\t3.exe\n[Music]\n  shell:AppsFolder\\Spotify!App\n  C:\\m2.exe\nC:\\b.exe\n";
+
+    #[test]
+    fn columns_come_from_the_choice() {
+        assert_eq!((cols_for(0), cols_for(4), cols_for(8), cols_for(3), cols_for(9)), (6, 4, 8, 6, 6));
+    }
+
+    #[test]
+    fn sections_put_loose_apps_first_then_each_group_under_its_heading() {
+        let layout = PinLayout::parse(SAMPLE);
+        let slots = slots_of(&layout);
+        assert_eq!(slots, ["C:\\a.exe", "C:\\b.exe", "C:\\t1.exe", "C:\\t2.exe", "C:\\t3.exe", "shell:AppsFolder\\Spotify!App", "C:\\m2.exe"]);
+        let (nodes, bottom) = section_nodes(&layout, 560, 2, 0);
+        let heads: Vec<&str> = nodes.iter().filter_map(|n| if let StartNode::GroupHeader { label, .. } = n { Some(label.as_str()) } else { None }).collect();
+        assert_eq!(heads, ["Tools", "Music"]);
+        let tiles: Vec<usize> = nodes.iter().filter_map(|n| if let StartNode::SectionTile { slot, .. } = n { Some(*slot) } else { None }).collect();
+        assert_eq!(tiles, (0..7).collect::<Vec<_>>(), "every slot once, in order");
+        // 2 columns: loose 1 row, Tools 2 rows, Music 1 row, plus two headings
+        assert_eq!(bottom, 4 * PIN_H + 2 * (LETTER_H + 6));
+    }
+
+    #[test]
+    fn arrows_follow_the_tiles_across_sections() {
+        let layout = PinLayout::parse(SAMPLE);
+        let (nodes, _) = section_nodes(&layout, 560, 2, 0);
+        assert_eq!(section_step(&nodes, 0, VK_RIGHT), Some(1));
+        assert_eq!(section_step(&nodes, 0, VK_DOWN), Some(2), "into Tools under its heading");
+        assert_eq!(section_step(&nodes, 3, VK_DOWN), Some(4), "the short last row of Tools");
+        assert_eq!(section_step(&nodes, 4, VK_DOWN), Some(5), "nearest tile of the next row (Music)");
+        assert_eq!(section_step(&nodes, 2, VK_UP), Some(0));
+        assert_eq!(section_step(&nodes, 0, VK_UP), None);
+        assert_eq!(section_step(&nodes, 6, VK_DOWN), None, "the list below takes over");
+    }
+
+    #[test]
+    fn names_survive_a_round_trip_and_skip_junk() {
+        let names = parse_names("C:\\A.exe\tOneNote\nbad line\n\tno path\nC:\\b.exe\t \n");
+        assert_eq!(names.len(), 1);
+        assert_eq!(names.get("c:\\a.exe").map(String::as_str), Some("OneNote"));
+        assert_eq!(parse_names(&serialize_names(&names)), names);
     }
 }

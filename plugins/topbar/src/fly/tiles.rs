@@ -8,7 +8,7 @@ pub(super) fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, SL_TOP + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
         Kind::Cal => (330, CAL_H + REM_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (560, start_h()),
+        Kind::Start => (start_w(), start_h()),
         Kind::Menu => (MW, menu_rows().1),
     }
 }

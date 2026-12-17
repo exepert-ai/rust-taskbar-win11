@@ -62,6 +62,8 @@ enum Act {
     PinGroupCard, // empty area inside an open Pinned Group card
     PinGroupTitle, // editable group title inside an open Pinned Group card
     PinGroupMember(usize), // member tile inside an open Pinned Group card
+    PinSlot(usize), // an app tile under a group's heading (sections style): index into start::pin_slots()
+    AllPage, // "All apps ›" / "‹ Back" on a section heading: switches between the Pinned and the A-Z page
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -158,8 +160,16 @@ static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
 
 /// Start's height below its app list: the gap and the power buttons.
 const START_FOOT: i32 = 112;
-const GRID_COLS: usize = 6;
 const GRID_H: i32 = 82;
+
+/// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=8 is picked.
+fn grid_cols() -> usize {
+    cols_for(crate::opt(crate::Opt::StartCols))
+}
+
+fn cols_for(v: u32) -> usize {
+    if (4..=8).contains(&v) { v as usize } else { 6 }
+}
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -190,6 +200,8 @@ thread_local! {
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OPEN_PIN_GROUP: Cell<Option<OpenPinGroup>> = const { Cell::new(None) };
     static GROUP_RENAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TILE_RENAME: RefCell<Option<(String, String)>> = const { RefCell::new(None) }; // pinned app (path) being renamed, its new name so far
+    static ALL_PAGE: Cell<bool> = const { Cell::new(false) }; // with "A-Z on its own page": the A-Z page is showing
     static PIN_DRAG: Cell<Option<PinDrag>> = const { Cell::new(None) };
     static TILE_GLIDE: RefCell<HashMap<String, (f32, f32, u64)>> = RefCell::new(HashMap::new());
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
@@ -515,7 +527,17 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                             v.push((rc, Act::App(idx)));
                         }
                     }
-                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } => {}
+                    StartNode::SectionTile { slot, left, top, right, bottom } => {
+                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                            v.push((rc, Act::PinSlot(slot)));
+                        }
+                    }
+                    StartNode::PageSwitch { top, bottom, .. } => {
+                        if let Some(rc) = clip_to_vp(start_node_rect(w - 24 - PAGE_SWITCH_W, top, w - 16, bottom, sy)) {
+                            v.push((rc, Act::AllPage));
+                        }
+                    }
+                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } | StartNode::GroupHeader { .. } => {}
                 }
             }
             if crate::opt(crate::Opt::NoStore) == 0 {
@@ -541,6 +563,28 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             }
             v
         }
+    }
+}
+
+/// Typing while a pinned app is being renamed (its name shows in the search field): Enter keeps it, Esc drops it, an
+/// empty name goes back to the app's own.
+fn handle_tile_rename_char(c: u32) {
+    match c {
+        27 => TILE_RENAME.set(None),
+        13 => {
+            if let Some((path, name)) = TILE_RENAME.take() {
+                set_custom_name(&path, &name);
+                PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+            }
+        }
+        8 => _ = TILE_RENAME.with_borrow_mut(|r| r.as_mut().and_then(|(_, b)| b.pop())),
+        _ => if let Some(ch) = char::from_u32(c).filter(|&ch| c >= 32 && ch != '\t') {
+            TILE_RENAME.with_borrow_mut(|r| if let Some((_, buf)) = r.as_mut() {
+                if buf.chars().count() < 40 {
+                    buf.push(ch);
+                }
+            });
+        },
     }
 }
 
@@ -632,6 +676,7 @@ const MHEAD_H: i32 = 58;
 pub fn close() {
     OPEN_PIN_GROUP.set(None);
     GROUP_RENAME.set(None);
+    TILE_RENAME.set(None);
     PIN_DRAG.set(None);
     clear_tile_glide();
     let h = FH.replace(null_mut());
@@ -816,8 +861,11 @@ pub fn toggle(k: Kind) {
             Kind::Cal => crate::notif::refresh(),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
+                names_load();
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);
+                TILE_RENAME.set(None);
+                ALL_PAGE.set(false);
                 PIN_DRAG.set(None);
                 clear_tile_glide();
                 let empty = APPS.lock().unwrap().is_empty();
@@ -1110,6 +1158,17 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             start_group_rename();
         }
         Act::PinItem(_) | Act::PinGroupMember(_) => {}
+        Act::PinSlot(i) => {
+            if let Some(path) = pin_slots().get(i).cloned() {
+                launch_path(&path);
+                close();
+            }
+        }
+        Act::AllPage => {
+            ALL_PAGE.set(!ALL_PAGE.get());
+            SCROLL_Y.set(0);
+            SEL.set(0);
+        }
         Act::Power(p) => {
             if p >= 2 && CONFIRM.get() != p as i32 {
                 CONFIRM.set(p as i32); // first click only arms it
@@ -1331,6 +1390,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::PinSlot(i)))) => {
+                    if let Some(path) = pin_slots().get(i).cloned() {
+                        app_menu_path(hw, &path, x, y);
+                    }
+                }
                 (Kind::Start, Some((_, Act::PinItem(idx)))) => {
                     let path = PIN_LAYOUT.lock().unwrap().items.get(idx).and_then(|it| match it {
                         crate::start_pins::StartItem::App(p) => Some(p.clone()),
@@ -1441,6 +1505,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
             } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
                 handle_group_rename_char(c);
+            } else if k == Kind::Start && TILE_RENAME.with_borrow(|r| r.is_some()) {
+                handle_tile_rename_char(c);
             } else if c == 27 {
                 if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);
