@@ -28,6 +28,17 @@
 
 <p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.fr.md">Français</a></p>
 
+> [!NOTE]
+> **rust-taskbar-win11** is EXEPERT AI's copy of [WinRust](https://github.com/Lemxy/WinRust) by Lemxy and its contributors, with taskbar and Start changes on top. It is not the official WinRust: the download links below point to upstream releases, which do not include these changes, so build this repository from source.
+>
+> Changes in this copy (each one is also offered upstream as a pull request):
+> - **Start:** the Pinned page and Pinned Groups from [Lemxy/WinRust#669](https://github.com/Lemxy/WinRust/pull/669) by theguy000, plus 4–8 tile columns, wider and taller panels, groups as headed sections, the A–Z list on its own page, and renaming pinned apps.
+> - **Power:** Sleep and Hibernate buttons next to Restart and Shut down, and Hibernate in Start's footer.
+> - **Other monitors:** readable bars on portrait and narrow screens, with a "›" overflow menu, and side screens' work areas restored when they drift.
+> - **Settings:** Win+I can open Windows' own Settings, and WinRust Settings links to the same page there.
+>
+> Licensed like WinRust, under the MIT License or the Apache License 2.0, at your option.
+
 ![The WinRust bar with its settings menu, Ruby theme](docs/screenshots/taskbar.webp)
 
 > [!WARNING]
