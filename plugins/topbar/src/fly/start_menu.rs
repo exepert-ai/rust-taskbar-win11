@@ -16,6 +16,7 @@ const SWATCH_ROW: i32 = 42;
 const SWATCH: i32 = 22;
 const MARGIN: i32 = 8;
 const OPEN_MS: f32 = 150.0;
+const SHADOW: i32 = 24; // how far a panel's shadow reaches past it (logical px; it is drawn 19 out at most)
 const INTENT_MS: u32 = 140; // a submenu opens (or goes) after the pointer rests this long on a row
 /// A group with the theme's colour (no colour of its own) gets the accent dot.
 pub(super) const THEME_DOT: u32 = u32::MAX;
@@ -447,6 +448,14 @@ fn open_sub(m: &mut Menu, row: usize, keys: bool) {
     }
 }
 
+/// The menu's panels with their shadows (client px): what a hover in it changes.
+pub(super) fn menu_places() -> Vec<RECT> {
+    MENU.with_borrow(|m| {
+        let Some(m) = m.as_ref() else { return Vec::new() };
+        std::iter::once(&m.main).chain(m.sub.as_ref().map(|s| &s.2)).map(|p| inset(r(p.rect.left, p.rect.top, p.rect.right, p.rect.bottom), -sc(SHADOW))).collect()
+    })
+}
+
 /// The menu's hit rectangles (client px): a backdrop over all of Start first, so a click beside it only closes it.
 pub(super) fn menu_rects() -> Vec<(RECT, Act)> {
     MENU.with_borrow(|m| {
@@ -817,14 +826,14 @@ pub(super) unsafe fn paint_start_menu(dc: HDC, f_txt: HFONT, f_small: HFONT, f_g
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_panel(dc: HDC, m: &Menu, p: &Panel, lvl: u8, hang: Option<usize>, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_text: Option<HFONT>) {
     let e = if animations_on() { ease_out(now_ms().saturating_sub(p.t0) as f32 / OPEN_MS) } else { 1.0 };
+    let full = r(p.rect.left, p.rect.top, p.rect.right, p.rect.bottom);
     if e < 1.0 {
-        BUSY.set(true);
+        damage(inset(full, -sc(SHADOW))); // unrolling: drawn again there alone, shadow and all
     }
     let light = style().light();
     let base = if light { mix(card(), 0xFF_FFFF, 0.6) } else { mix(card(), pal().text, 0.06) };
     let edge = mix(base, pal().text, if light { 0.18 } else { 0.14 });
     let hover = mix(base, pal().text, if light { 0.08 } else { 0.1 });
-    let full = r(p.rect.left, p.rect.top, p.rect.right, p.rect.bottom);
     // it unrolls from the pointer's side and slides the last few px into place
     let shown = ((full.bottom - full.top) as f32 * (0.4 + 0.6 * e)) as i32;
     let rc = if p.up { RECT { top: full.bottom - shown, ..full } } else { RECT { bottom: full.top + shown, ..full } };

@@ -25,7 +25,7 @@ use resize::*;
 use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
-use draw::{cached_icon, free_back, light_frame, light_into, paint, render}; // ours, not the bar's of the same name
+use draw::{back_pixels, cached_icon, free_back, light_frame, light_into, paint, render, render_parts}; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
@@ -655,23 +655,64 @@ fn handle_group_rename_char(c: u32) {
 }
 
 fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
-    rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    hit(&rects(k), x, y)
 }
 
-/// What the pointer is over, for the hover. Start's takes the layout of the frame on screen (when it is for this width):
-/// a mouse move no longer lays all of Start out again. Clicks and drags still do.
-fn hover_at(k: Kind, x: i32, y: i32) -> Option<Act> {
+/// The element of `v` at (x, y): the last one there (found backwards, as later ones are on top).
+fn hit(v: &[(RECT, Act)], x: i32, y: i32) -> Option<(RECT, Act)> {
+    v.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).copied()
+}
+
+/// The hit rectangles for the hover. Start's take the layout of the frame on screen (when it is for this width): a
+/// mouse move no longer lays all of Start out again. Clicks and drags still do.
+fn hover_rects(k: Kind) -> Vec<(RECT, Act)> {
     let w = size(k).0;
     let last = if k == Kind::Start { LAST_LAYOUT.with_borrow(|l| l.as_ref().filter(|(lw, _)| *lw == w).map(|(_, l)| l.clone())) } else { None };
     let kept = last.is_some();
     if kept {
         FRAME_LAYOUT.set(last);
     }
-    let a = act_at(k, x, y).map(|a| a.1);
+    let v = rects(k);
     if kept {
         FRAME_LAYOUT.set(None);
     }
-    a
+    v
+}
+
+/// What the pointer is over, for the hover.
+fn hover_at(k: Kind, x: i32, y: i32) -> Option<Act> {
+    hit(&hover_rects(k), x, y).map(|a| a.1)
+}
+
+/// The line at the bottom left of Start that names what the pointer is on (a power button, a tile without its name).
+pub(super) fn footer_hint(w: i32, h: i32) -> RECT {
+    r(24, h - 52, w - 24 - 44 * footer_power().len() as i32, h - 12)
+}
+
+/// Where Start shows a hover moving from `old` to `new` (client px, in hit rectangles `rs`): the two elements, the
+/// footer line that names some of them, and the right-click menu's panels when it is open. None: it shows elsewhere
+/// too, and the whole frame is drawn again.
+fn hover_places(rs: &[(RECT, Act)], old: Option<Act>, new: Option<Act>) -> Option<Vec<RECT>> {
+    let mut v = menu_places();
+    let (w, h) = size(Kind::Start);
+    for a in [old, new].into_iter().flatten() {
+        match a {
+            Act::PinSlot(_) | Act::PinItem(_) | Act::App(_) | Act::GroupHead(_) | Act::AllPage | Act::Keyboard | Act::Store | Act::Power(_) | Act::PinGroupMember(_) | Act::PinGroupTitle => {
+                // the element where it is now (a margin for its edges); one gone from view shows nowhere
+                if let Some((rc, _)) = rs.iter().rev().find(|(_, b)| *b == a) {
+                    v.push(RECT { left: rc.left - sc(2), top: rc.top - sc(2), right: rc.right + sc(2), bottom: rc.bottom + sc(2) });
+                }
+                // the footer names a power button, and a tile when tiles show no names
+                if matches!(a, Act::Power(_)) || matches!(a, Act::PinSlot(_)) && crate::opt(crate::Opt::StartNoLabels) != 0 {
+                    v.push(footer_hint(w, h));
+                }
+            }
+            // nothing lights up on these
+            Act::PinGroupBackdrop | Act::PinGroupCard | Act::SMenu(..) | Act::SMenuOff => {}
+            _ => return None,
+        }
+    }
+    Some(v)
 }
 
 // ---------- open / close ----------
@@ -1368,7 +1409,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             request_frame(hw);
         }
         if hw == FH.get() && PAINT_NEXT.replace(false) {
+            RECTS_NEXT.set(Vec::new());
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+        } else if hw == FH.get() && RECTS_NEXT.with_borrow(|v| !v.is_empty()) {
+            // only some places move (a hover fading, the menu opening): those alone (render_in)
+            for rc in RECTS_NEXT.take() {
+                InvalidateRect(hw, &rc, 0);
+            }
+            UpdateWindow(hw);
         } else if hw == FH.get() && LIGHT_NEXT.get() {
             // RGB lighting alone: its edges over the last frame, 60 times a second (anything else waiting: a full frame)
             if now_ms().saturating_sub(LAST_LIGHT.get()) >= 16 {
@@ -1535,15 +1583,27 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     slide(a, x, rc);
                 }
             }
-            let o = hover_at(k, x, y);
-            if OVER.replace(o) != o || DRAG.get() != 0 {
+            let rs = hover_rects(k);
+            let o = hit(&rs, x, y).map(|a| a.1);
+            let old = OVER.replace(o);
+            if old != o || DRAG.get() != 0 {
                 if k == Kind::Start && menu_open() {
                     menu_hover(hw);
                 }
-                InvalidateRect(hw, null(), 0);
-                // drawn at the next refresh even while the mouse keeps moving: WM_PAINT waits for every pending input
-                // message, the frame clock's message does not
-                PAINT_NEXT.set(true);
+                // in Start only where the hover changed; drawn at the next refresh even while the mouse keeps moving
+                // (WM_PAINT waits for every pending input message, the frame clock's message does not)
+                match if k == Kind::Start && DRAG.get() == 0 { hover_places(&rs, old, o) } else { None } {
+                    Some(places) => {
+                        for rc in &places {
+                            InvalidateRect(hw, rc, 0);
+                        }
+                        RECTS_NEXT.with_borrow_mut(|v| v.extend(places));
+                    }
+                    None => {
+                        InvalidateRect(hw, null(), 0);
+                        PAINT_NEXT.set(true);
+                    }
+                }
                 request_frame(hw);
             }
         }

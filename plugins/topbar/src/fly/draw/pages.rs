@@ -698,21 +698,70 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
 }
 
 /// Start's hover highlight: there the moment the pointer is on it, gone in a short fade (anim.rs `hover_t`; at once with
-/// animations off). A click still flashes it in the accent colour.
+/// animations off) that only its own place draws again. A click still flashes it in the accent colour.
 unsafe fn sglow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     let t = hover_t(key, on, animations_on());
     let p = press_t(key);
+    if !on && t > 0.0 {
+        damage(r); // still fading: the next frame draws it again, here only
+    }
     if t > 0.01 || p > 0.0 {
         fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
     }
+}
+
+/// Start's layout for this frame, made once (rects() and the background take it too). A frame drawn in part keeps the
+/// last frame's: nothing moved.
+pub(super) fn start_frame_layout(w: i32) -> std::rc::Rc<StartLayout> {
+    if let Some(l) = FRAME_LAYOUT.with_borrow(|l| l.clone()) {
+        return l;
+    }
+    let kept = FRAME_CLIP.get().and_then(|_| LAST_LAYOUT.with_borrow(|l| l.as_ref().filter(|(lw, _)| *lw == w).map(|(_, l)| l.clone())));
+    let l = kept.unwrap_or_else(|| std::rc::Rc::new(start_layout(w)));
+    FRAME_LAYOUT.set(Some(l.clone()));
+    l
+}
+
+/// The radius of a group's card (its corners `CARD_R` px across, logical).
+const CARD_R: i32 = 12;
+
+/// Where Start's group cards cover the background this frame (client px), their round corners left out: there the
+/// background is not filled first, as a card fills every pixel of it again.
+pub(super) fn start_covered(w: i32) -> Vec<RECT> {
+    if sec_opts_now().pad == 0 {
+        return Vec::new();
+    }
+    let layout = start_frame_layout(w);
+    let (sy, now) = (SCROLL_Y.get(), unsafe { now_ms() });
+    let (top, bottom) = (sc(list_y()), sc(start_vp_bottom()));
+    let corner = (sc(CARD_R) + 1) / 2;
+    let mut v = Vec::new();
+    let mut order = 0;
+    for n in &layout.nodes {
+        if let StartNode::GroupHeader { end, card, .. } = *n {
+            order += 1; // as group_order in paint_start: the k-th card rises k-th
+            if end <= card.1 {
+                continue;
+            }
+            let c = start_node_rect(card.0, card.1, card.2, end, sy);
+            let rise = sec_rise(order, now);
+            let c = RECT { top: c.top + rise, bottom: c.bottom + rise, ..c };
+            for p in [RECT { left: c.left + corner, right: c.right - corner, ..c }, RECT { top: c.top + corner, bottom: c.bottom - corner, ..c }] {
+                let p = RECT { top: p.top.max(top), bottom: p.bottom.min(bottom), ..p };
+                if p.right > p.left && p.bottom > p.top {
+                    v.push(p);
+                }
+            }
+        }
+    }
+    v
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
     let rf = role_fonts();
     let (f_heads, f_apps, f_text) = (rf[crate::fonts::HEADINGS], rf[crate::fonts::APPS], rf[crate::fonts::TEXT]);
-    let frame_layout = std::rc::Rc::new(start_layout(w)); // once a frame: rects() below takes it too
-    FRAME_LAYOUT.set(Some(frame_layout.clone()));
+    let frame_layout = start_frame_layout(w);
     lap("layout");
     let card = card();
     let over = OVER.get();
@@ -865,7 +914,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         match node {
             StartNode::SectionHeader { text: heading, left, right, top, bottom } => {
                 let rc = start_node_rect(*left, *top + 2, *right, *bottom - 6, pane_sy(layout.split, *left));
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 crate::fly::sprites::label(dc, f_heads.unwrap_or(f_semi), heading, rc, pal().text, false);
@@ -878,7 +927,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 // the group's card first, under its heading and tiles
                 if so.pad > 0 && *end > card_at.1 {
                     let cr = shift(start_node_rect(card_at.0, card_at.1, card_at.2, *end, sy), 0, rise);
-                    if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) {
+                    if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) && in_frame(cr) {
                         let edge_c = match gc {
                             Some(c) if parts.edge => mix(c, base, 0.3),
                             _ => edge(base),
@@ -886,10 +935,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                         let stripe = RECT { left: cr.left + sc(5), top: cr.top + sc(10), right: cr.left + sc(9), bottom: (cr.bottom - sc(10)).max(cr.top + sc(20)) };
                         let k = order.saturating_sub(1);
                         if rgb_moves {
-                            panel(dc, cr, base, base, sc(12)); // its edge comes with the lights
+                            panel(dc, cr, base, base, sc(CARD_R)); // its edge comes with the lights
                             LIT.with_borrow_mut(|l| l.push((cr, (gc.is_some() && parts.stripe).then_some(stripe), base, k, gc)));
                         } else {
-                            panel(dc, cr, base, edge_c, sc(12));
+                            panel(dc, cr, base, edge_c, sc(CARD_R));
                             if rgb != 0 {
                                 let c = lit_color(rgb, rgb_period, 0, k, n_groups, gc, base);
                                 ring(dc, cr, c, base, sc(2), sc(12));
@@ -911,7 +960,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     Some(c) if parts.heading => crate::color::readable(c, if so.pad > 0 && !so.head_above { base } else { pal().bg }),
                     _ => head_c,
                 };
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(shift(start_node_rect(*left, *top, *right, *bottom, sy), 0, rise)) {
                     continue;
                 }
                 let held = sec_drag.is_some_and(|d| d.src == SecSrc::Group(*item));
@@ -936,7 +985,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 };
                 let (gx, gy) = slots.get(*slot).map_or((0, 0), |p| sec_glide(p, *left, *top, anim_now));
                 let rc = shift(start_node_rect(*left, *top, *right, *bottom, sy), gx, gy + sec_rise(k, anim_now));
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 // a folding group shows only what is above its card's bottom
@@ -981,7 +1030,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             }
             StartNode::PageSwitch { to_all, top, bottom } => {
                 let rc = start_node_rect(w - 24 - PAGE_SWITCH_W, *top + 2, w - 16, *bottom - 6, sy);
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 sglow(dc, HK_PAGE, over == Some(Act::AllPage), rc, pal().bg, hov, sc(8));
@@ -996,7 +1045,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             }
             StartNode::LetterHeader { label, left, right, top, bottom } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, pane_sy(layout.split, *left));
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 crate::fly::sprites::label(dc, f_text.unwrap_or(f_label), label, rc, pal().text, false);
@@ -1009,7 +1058,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 let rc = RECT { left: rc.left + gx, top: rc.top + gy, right: rc.right + gx, bottom: rc.bottom + gy };
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 let box_rc = tile_inset(rc);
@@ -1032,7 +1081,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, pane_sy(layout.split, *left));
-                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
                 }
                 let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)) else { continue };
@@ -1146,7 +1195,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         _ => std::env::var("USERNAME").unwrap_or_default(),
     } };
     SelectObject(dc, f_text.unwrap_or(f_txt));
-    text(dc, &hint, r(24, h - 52, w - 24 - 44 * footer_power().len() as i32, h - 12), pal().dim, DT_LEFT);
+    text(dc, &hint, footer_hint(w, h), pal().dim, DT_LEFT);
     SelectObject(dc, f_txt);
 
     // Open Pinned Group overlay card + 140ms ease() expand animation

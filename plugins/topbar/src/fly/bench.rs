@@ -137,6 +137,10 @@ pub fn bench(what: &str, frames: usize, report: &str) {
         for (k, ms) in parts {
             out.push_str(&format!("  {k:<12} {:.3}\r\n", ms / frames.max(1) as f64));
         }
+        // TOPBAR_BENCH_DAMAGE=1: hovers drawn only where they change, held against whole frames
+        if std::env::var("TOPBAR_BENCH_DAMAGE").is_ok() {
+            out.push_str(&damage_check(mem, cr));
+        }
         // the hover's hit test, per mouse move: Start laid out again (as it was) or the frame's layout kept
         let points: Vec<(i32, i32)> = (0..2000).map(|i| ((i * 37) % cr.right.max(1), (i * 53) % cr.bottom.max(1))).collect();
         let per_call = |f: &dyn Fn(i32, i32) -> Option<Act>| {
@@ -265,6 +269,92 @@ unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
     crate::anim::CLOCK.set(0);
     SEC_DRAG.set(None);
     close_menu();
+}
+
+/// Hovers drawn as the window draws them, only where they change (and then the fade where it fades), each held
+/// against the whole frame at the same moment: the pixels that differ (0 is right) and the time of each.
+unsafe fn damage_check(mem: HDC, cr: RECT) -> String {
+    let rs = rects(Kind::Start);
+    let all = |f: fn(&Act) -> bool| rs.iter().map(|(_, a)| *a).filter(f).collect::<Vec<_>>();
+    let (slots, rows, heads, power) = (all(|a| matches!(a, Act::PinSlot(_))), all(|a| matches!(a, Act::App(_))), all(|a| matches!(a, Act::GroupHead(_))), all(|a| matches!(a, Act::Power(_))));
+    let mut cases: Vec<(&str, Option<Act>, Option<Act>)> = Vec::new();
+    if slots.len() > 2 {
+        cases.push(("tile to the next tile", Some(slots[0]), Some(slots[1])));
+        cases.push(("tile to a far tile", Some(slots[1]), Some(slots[slots.len() - 1])));
+    }
+    if rows.len() > 3 {
+        cases.push(("A-Z row to a row", Some(rows[0]), Some(rows[3])));
+    }
+    if let (Some(&hd), Some(&sl)) = (heads.first(), slots.get(2)) {
+        cases.push(("heading to a tile", Some(hd), Some(sl)));
+    }
+    if let Some(&p) = power.first() {
+        cases.push(("onto a power button", None, Some(p)));
+        cases.push(("off a power button", Some(p), None));
+    }
+    cases.push(("off the keyboard button", Some(Act::Keyboard), None));
+    let mut out = String::from("hover drawn in part against the whole frame:\r\n");
+    let t0 = now_ms() + 100_000; // every fold, glide and rise long done
+    let run = |name: &str, from: Option<Act>, to: Option<Act>, t: u64, out: &mut String| {
+        // settled first: every fade of the last case run out
+        OVER.set(from);
+        for i in 0..8 {
+            crate::anim::CLOCK.set(t + 40 * i);
+            render(mem, cr, Kind::Start);
+        }
+        let t = t + 400;
+        crate::anim::CLOCK.set(t);
+        OVER.set(to);
+        let Some(places) = hover_places(&hover_rects(Kind::Start), from, to) else {
+            out.push_str(&format!("  {name}: the whole frame\r\n"));
+            return;
+        };
+        // the hover's frame, then the fade's next ones where it fades, each against the whole frame then
+        let mut parts = merged(places);
+        for step in 0..3 {
+            let a0 = Instant::now();
+            render_parts(mem, cr, Kind::Start, &parts);
+            let t_part = a0.elapsed().as_secs_f64() * 1000.0;
+            let next = DAMAGE.take();
+            let drawn = back_pixels();
+            let a1 = Instant::now();
+            render(mem, cr, Kind::Start);
+            let t_whole = a1.elapsed().as_secs_f64() * 1000.0;
+            let whole = back_pixels();
+            let (w, mut n, mut bx) = (cr.right, 0, (i32::MAX, i32::MAX, i32::MIN, i32::MIN));
+            for (i, (a, b)) in drawn.iter().zip(&whole).enumerate() {
+                if (a ^ b) & 0xFF_FFFF != 0 {
+                    let (x, y) = (i as i32 % w, i as i32 / w);
+                    n += 1;
+                    bx = (bx.0.min(x), bx.1.min(y), bx.2.max(x), bx.3.max(y));
+                }
+            }
+            let sizes: Vec<String> = parts.iter().map(|p| format!("{}x{}", p.right - p.left, p.bottom - p.top)).collect();
+            let at = if n > 0 { format!(" at x {}..{}, y {}..{}", bx.0, bx.2, bx.1, bx.3) } else { String::new() };
+            out.push_str(&format!("  {name}{}: parts {} in {t_part:.2} ms (whole {t_whole:.2} ms), pixels that differ: {n}{at}\r\n", if step == 0 { String::new() } else { format!(", fade {step}") }, sizes.join(" + ")));
+            if next.is_empty() {
+                break;
+            }
+            parts = merged(next);
+            crate::anim::CLOCK.set(t + 16 * (step as u64 + 1));
+        }
+    };
+    for (k, (name, from, to)) in cases.into_iter().enumerate() {
+        run(name, from, to, t0 + k as u64 * 10_000, &mut out);
+    }
+    // the right-click menu: the pointer from its first row to the next
+    let first = rs.iter().find_map(|(_, a)| if let Act::PinSlot(s) = a { Some(*s) } else { None });
+    if let Some(t) = first.and_then(|s| target_of(Some(Act::PinSlot(s)), 0)) {
+        bench_menu(t, (400, 300), None);
+        let rows: Vec<Act> = menu_rects().into_iter().map(|(_, a)| a).filter(|a| matches!(a, Act::SMenu(0, r, 0) if *r != u16::MAX)).collect();
+        if rows.len() > 1 {
+            run("menu row to the next row", Some(rows[0]), Some(rows[1]), t0 + 900_000, &mut out);
+        }
+        close_menu();
+    }
+    crate::anim::CLOCK.set(0);
+    OVER.set(None);
+    out
 }
 
 /// How often the frame clock ticks on this PC, against the compositor's own refresh rate.

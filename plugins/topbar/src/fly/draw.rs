@@ -85,15 +85,21 @@ pub(super) unsafe fn fill_outline_alpha(dc: HDC, rc: RECT, fill_argb: u32, strok
 }
 
 pub(super) unsafe fn paint(hw: HWND, k: Kind) {
+    // what Windows was told changed: all of it, or a hover's places (render_parts draws each alone)
+    let parts = update_parts(hw);
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hw, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hw, &mut cr);
-    render(wdc, cr, k);
+    render_parts(wdc, cr, k, if parts.is_empty() { std::slice::from_ref(&ps.rcPaint) } else { &parts });
     KillTimer(hw, 2);
-    // something still moves: drawn again at the next refresh of the screen (and a frame asked for a hover is drawn now)
+    // something still moves: drawn again at the next refresh of the screen, all of it or only where it moves (a frame
+    // asked for a hover is drawn now)
+    let places = DAMAGE.take();
+    let more = !places.is_empty();
     PAINT_NEXT.set(BUSY.get());
-    if BUSY.get() || LIGHT_NEXT.get() {
+    RECTS_NEXT.set(if BUSY.get() { Vec::new() } else { places });
+    if BUSY.get() || LIGHT_NEXT.get() || more {
         request_frame(hw);
     }
     EndPaint(hw, &ps);
@@ -107,11 +113,12 @@ thread_local! {
     static FONTS: RefCell<Option<((u32, Vec<u16>, Vec<u16>), [HFONT; 10])>> = const { RefCell::new(None) };
 }
 
-/// The back buffer for a frame `w` × `h` like `wdc`: the one from the last frame when the size is the same.
-unsafe fn back(wdc: HDC, w: i32, h: i32) -> HDC {
+/// The back buffer for a frame `w` × `h` like `wdc`: the one from the last frame when the size is the same (false), else
+/// a new one (true: nothing is drawn in it yet).
+unsafe fn back(wdc: HDC, w: i32, h: i32) -> (HDC, bool) {
     let (dc, _, _, bw, bh) = BACK.get();
     if !dc.is_null() && (bw, bh) == (w, h) {
-        return dc;
+        return (dc, false);
     }
     free_back();
     // a 32-bit DIB section: icons and corners are blended straight into its pixels (see paint.rs `blend`)
@@ -120,7 +127,17 @@ unsafe fn back(wdc: HDC, w: i32, h: i32) -> HDC {
     let old = SelectObject(dc, bmp);
     set_direct(dc, bits, w, h);
     BACK.set((dc, bmp, old, w, h));
-    dc
+    (dc, true)
+}
+
+/// The pixels of the frame last drawn (the benchmark holds a part drawn alone against the whole frame).
+pub(super) unsafe fn back_pixels() -> Vec<u32> {
+    let (dc, _, _, w, h) = BACK.get();
+    windows_sys::Win32::Graphics::Gdi::GdiFlush();
+    match direct_target(dc) {
+        Some((bits, ..)) if !dc.is_null() => std::slice::from_raw_parts(bits, (w * h) as usize).to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 thread_local! {
@@ -294,25 +311,65 @@ unsafe fn fonts() -> [HFONT; 10] {
     })
 }
 
-/// One frame of flyout `k`, drawn off screen and copied to `wdc` (the window's, or the benchmark's bitmap).
+/// One whole frame of flyout `k`, drawn off screen and copied to `wdc` (the window's, or the benchmark's bitmap).
 pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
+    render_parts(wdc, cr, k, &[cr]);
+}
+
+/// A frame of flyout `k` where `parts` (client px) changed: each drawn on its own (render_in), or the whole frame once
+/// one of them has to be.
+pub(super) unsafe fn render_parts(wdc: HDC, cr: RECT, k: Kind, parts: &[RECT]) {
+    DAMAGE.with_borrow_mut(Vec::clear);
+    let mut busy = false;
+    for &p in parts {
+        let whole = render_in(wdc, cr, k, p);
+        busy |= BUSY.get();
+        if whole {
+            break;
+        }
+    }
+    BUSY.set(busy);
+}
+
+/// A frame of flyout `k` where `part` (client px) changed. In Start, when that is less than all of it (a hover, a fade,
+/// the right-click menu), only the part is drawn again, over the last frame, and copied: everything in it from the
+/// background up, so it comes out as a whole frame would. Anything else is a whole frame (true).
+unsafe fn render_in(wdc: HDC, cr: RECT, k: Kind, part: RECT) -> bool {
     BUSY.set(false);
     lap("idle");
-    let dc = back(wdc, cr.right, cr.bottom);
+    let (dc, fresh) = back(wdc, cr.right, cr.bottom);
+    let part = RECT { left: part.left.max(0), top: part.top.max(0), right: part.right.min(cr.right), bottom: part.bottom.min(cr.bottom) };
+    // a part alone: in Start, over a last frame of this size, with no RGB lighting moving (its layer is a whole frame)
+    let whole = (part.left, part.top, part.right, part.bottom) == (cr.left, cr.top, cr.right, cr.bottom);
+    // (and nothing moving that wants a whole frame: a fold, a glide)
+    let partial = k == Kind::Start && !fresh && !whole && !PAINT_NEXT.get() && part.right > part.left && part.bottom > part.top && !(lighting().0 != 0 && animations_on());
+    let part = if partial { part } else { cr };
+    FRAME_CLIP.set(partial.then_some(part));
     // the back buffer's DC lives on between frames: no clip or other state may carry over
     SelectClipRgn(dc, null_mut());
     let frame_state = SaveDC(dc);
+    if partial {
+        IntersectClipRect(dc, part.left, part.top, part.right, part.bottom);
+    }
     // the corners outside the rounded panel start from nothing again (they keep the last frame otherwise)
     let c = sc(16);
     for (x, y) in [(0, 0), (cr.right - c, 0), (0, cr.bottom - c), (cr.right - c, cr.bottom - c)] {
         fill(dc, RECT { left: x, top: y, right: x + c, bottom: y + c }, 0, 0);
     }
     let rim = if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) };
+    // not under Start's group cards: they fill those pixels again (about a third of a big Start's frame)
+    let bg_state = SaveDC(dc);
+    if k == Kind::Start {
+        for c in start_covered(size(k).0) {
+            ExcludeClipRect(dc, c.left, c.top, c.right, c.bottom);
+        }
+    }
     if style().square() || !fast_surface(dc, cr, rim, pal().bg, sc(16)) {
         fill(dc, cr, rim, sc(16));
         fill(dc, inset(cr, 1), pal().bg, sc(16));
     }
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    RestoreDC(dc, bg_state);
     lap("background");
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_title, _f_big, f_semi, _f_head, f_gs, f_label, f_tiny] = fonts();
@@ -345,9 +402,11 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
     // again)
     LAST_LAYOUT.set(FRAME_LAYOUT.take().map(|l| (w, l)));
     lap("overlays");
-    BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    BitBlt(wdc, part.left, part.top, part.right - part.left, part.bottom - part.top, dc, part.left, part.top, SRCCOPY);
     lap("blit");
     SelectObject(dc, of);
     RestoreDC(dc, frame_state);
+    FRAME_CLIP.set(None);
     lap("teardown");
+    !partial
 }

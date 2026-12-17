@@ -73,7 +73,7 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
 pub(super) const HOVER_OUT_MS: f32 = 110.0;
 
 /// A hover that answers at once: 1.0 the moment the pointer is on the element, then a short fade when it leaves that
-/// drops fastest at first (none with `animate` off). Sets BUSY while it fades.
+/// drops fastest at first (none with `animate` off). The caller keeps frames coming while it is above 0 and off.
 pub(super) unsafe fn hover_t(key: i32, on: bool, animate: bool) -> f32 {
     let now = now_ms();
     let v = HV.with_borrow_mut(|m| {
@@ -83,9 +83,6 @@ pub(super) unsafe fn hover_t(key: i32, on: bool, animate: bool) -> f32 {
         e.0 = if on { 1.0 } else if animate { (e.0 - dt / HOVER_OUT_MS).max(0.0) } else { 0.0 };
         e.0
     });
-    if !on && v > 0.0 {
-        BUSY.set(true);
-    }
     v * v
 }
 
