@@ -49,6 +49,15 @@ pub fn bench(what: &str, frames: usize, report: &str) {
     }
     unsafe {
         NO_SAVE.set(true);
+        // TOPBAR_BENCH_OPTS="start-card-palette=9,start-rgb=1": options for this run only (by their file names)
+        for kv in std::env::var("TOPBAR_BENCH_OPTS").unwrap_or_default().split(',') {
+            if let Some((k, v)) = kv.split_once('=') {
+                let file = format!("topbar-{}.txt", k.trim());
+                if let (Some(&(o, _)), Ok(v)) = (crate::OPTS.iter().find(|(_, f)| *f == file), v.trim().parse::<u32>()) {
+                    crate::set_opt_live(o, v);
+                }
+            }
+        }
         load_apps();
         pinned_load();
         names_load();

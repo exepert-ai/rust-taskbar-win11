@@ -492,12 +492,9 @@ pub(super) unsafe fn group_menu(hw: HWND, item: usize, x: i32, y: i32) {
             let index = PIN_LAYOUT.lock().unwrap().items.iter().take(item).filter(|it| matches!(it, crate::start_pins::StartItem::Group { .. })).count();
             let start = group_color(&name, index);
             let target = name.clone();
-            crate::color_picker::open(hw, &tf!("Цвет «{}»", "Colour for “{}”", name), start, mix(card(), pal_text(), 0.03), Box::new(move |c| {
-                set_group_color(&target, c);
-                let s = START_HW.load(Relaxed) as HWND;
-                if !s.is_null() {
-                    InvalidateRect(s, null(), 0);
-                }
+            crate::color_picker::open(hw, &tf!("Цвет «{}»", "Colour for “{}”", name), start, mix(card(), pal_text(), 0.03), std::rc::Rc::new(move |c, _last| {
+                set_group_color(&target, c); // written a moment after the last change
+                repaint_start();
             }));
         }
         _ => return,
@@ -591,7 +588,7 @@ pub(super) fn parts_of(v: u32) -> CardParts {
 }
 
 /// How much of its colour a card takes.
-pub(super) fn card_tint() -> f32 {
+pub(crate) fn card_tint() -> f32 {
     match crate::opt(crate::Opt::StartCardTint) {
         1 => 0.08,
         2 => 0.30,

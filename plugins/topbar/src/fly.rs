@@ -13,7 +13,7 @@ mod frames; // the frame clock: one frame per refresh of the screen while someth
 use frames::*;
 use sprites::*;
 pub(crate) use bench::bench;
-pub(crate) use start::{card_palette, clear_group_colors, group_color_count};
+pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_count};
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 pub(crate) use appicons::*;
@@ -793,6 +793,19 @@ pub(crate) fn move_over_pill(x: i32) {
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
+/// Start's window while it is open (null otherwise).
+pub(crate) fn start_hwnd() -> HWND {
+    if FLY.get() == Some(Kind::Start) { FH.get() } else { null_mut() }
+}
+
+/// Start draws again (a colour changed elsewhere).
+pub(crate) fn repaint_start() {
+    let h = start_hwnd();
+    if !h.is_null() {
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
+}
+
 // Re-evaluate visibility after the flyout transition, even if the fullscreen poll is asleep.
 fn start_changed() {
     let bar = BAR.load(Relaxed) as HWND;
@@ -1337,6 +1350,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_APPS => {
             InvalidateRect(hw, null(), 0);
         }
+        // the colour picker opened from Start takes the focus: Start stays open beside it
+        WM_ACTIVATE if wp & 0xffff == 0 && crate::color_picker::owns(lp as HWND) => {}
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).

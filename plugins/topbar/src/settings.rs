@@ -277,12 +277,18 @@ fn pct(v: impl std::fmt::Display) -> String {
 /// The colour picker for every group card's colour (Card colour).
 unsafe fn pick_card_color() {
     let start = crate::color::opt_color(crate::opt(Opt::StartCardColor));
-    crate::color_picker::open(WIN.get(), t!("Цвет карточек", "Card colour", ja: "カードの色", pt: "Cor dos cartões", zh: "卡片颜色", es: "Color de las tarjetas", de: "Kartenfarbe", fr: "Couleur des cartes"), start, card(), Box::new(|c| {
-        crate::set_opt(Opt::StartCardColor, crate::color::color_opt(c));
+    crate::color_picker::open(WIN.get(), t!("Цвет карточек", "Card colour", ja: "カードの色", pt: "Cor dos cartões", zh: "卡片颜色", es: "Color de las tarjetas", de: "Kartenfarbe", fr: "Couleur des cartes"), start, card(), Rc::new(|c, last| {
+        // live while it changes, written once at the end
+        if last {
+            crate::set_opt(Opt::StartCardColor, crate::color::color_opt(c));
+        } else {
+            crate::set_opt_live(Opt::StartCardColor, crate::color::color_opt(c));
+        }
         let w = WIN.get();
         if !w.is_null() {
             InvalidateRect(w, null(), 0);
         }
+        crate::fly::repaint_start();
     }));
 }
 
@@ -1044,6 +1050,11 @@ pub(crate) unsafe fn bar_settings() {
 }
 
 /// Title bar and border in the style's colours (Windows 11; older Windows keeps its own), as in rust-settings.
+/// The caption and border of another window of ours (the colour picker) in the style's colours.
+pub(crate) unsafe fn frame_in_style(h: HWND) {
+    frame(h);
+}
+
 unsafe fn frame(h: HWND) {
     let p = pal();
     let set = |attr: u32, v: u32| windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &v as *const u32 as _, 4);

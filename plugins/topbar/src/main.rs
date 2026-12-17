@@ -1044,6 +1044,13 @@ fn main() {
             fly::PREVIEW.store(true, Relaxed);
             if p == "settings" {
                 settings::bar_settings();
+            } else if p == "picker" {
+                // the colour picker on its own, for a group called Gaming (nothing it picks is kept)
+                color_picker::open(GetDesktopWindow(), "Colour for “Gaming”", Some(color::rgbx(0x8B5CF6)), winrust_common::style::card(), std::rc::Rc::new(|_, last| {
+                    if last {
+                        PostQuitMessage(0);
+                    }
+                }));
             } else if p == "menu" {
                 // an app button's menu with three windows, laid out like app_menu's; nothing in it acts
                 let row = |t: &str| fly::MItem::new(t).closable();

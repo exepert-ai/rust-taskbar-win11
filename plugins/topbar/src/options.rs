@@ -40,6 +40,11 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
+/// The option's value for now, not written (a colour picker's live preview: the last one is written by set_opt).
+pub(crate) fn set_opt_live(o: Opt, v: u32) {
+    opt_vals()[o as usize].store(v, Relaxed);
+}
+
 pub(crate) fn set_opt(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
     let f = appdata_file(OPTS[o as usize].1);
