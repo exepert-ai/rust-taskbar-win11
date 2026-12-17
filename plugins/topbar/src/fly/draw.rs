@@ -91,8 +91,9 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     GetClientRect(hw, &mut cr);
     render(wdc, cr, k);
     KillTimer(hw, 2);
+    // something still moves: drawn again at the next refresh of the screen (and a frame asked for a hover is drawn now)
+    PAINT_NEXT.set(BUSY.get());
     if BUSY.get() || LIGHT_NEXT.get() {
-        PAINT_NEXT.set(BUSY.get()); // something still moves: drawn again at the next refresh of the screen
         request_frame(hw);
     }
     EndPaint(hw, &ps);
@@ -191,8 +192,21 @@ pub(super) unsafe fn light_into(wdc: HDC) -> bool {
     }
     BitBlt(bdc, 0, 0, w, h, ldc, 0, 0, SRCCOPY);
     draw_lights(bdc, now_ms());
+    menu_over(bdc);
     BitBlt(wdc, 0, 0, w, h, bdc, 0, 0, SRCCOPY);
     true
+}
+
+/// Start's right-click menu, when it is open, over a lighting-only frame.
+unsafe fn menu_over(dc: HDC) {
+    if !menu_open() {
+        return;
+    }
+    let saved = SaveDC(dc);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let [f_txt, f_small, f_glyph, _, _, f_semi, ..] = fonts();
+    paint_start_menu(dc, f_txt, f_small, f_glyph, f_semi, role_fonts()[crate::fonts::TEXT]);
+    RestoreDC(dc, saved);
 }
 
 /// The frame just drawn (lit edges left out) kept as the layer the lights go over.
@@ -222,6 +236,7 @@ fn free_layer() {
 /// Lets the back buffer go (the flyout closed: a big Start's is several MB).
 pub(super) fn free_back() {
     free_layer();
+    LAST_LAYOUT.set(None);
     LIGHT_NEXT.set(false);
     let (dc, bmp, old, _, _) = BACK.replace((null_mut(), null_mut(), null_mut(), 0, 0));
     if !dc.is_null() {
@@ -313,25 +328,22 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_gs),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
-    // RGB lighting that moves: this frame without its lit edges is kept, and the edges go on top. With the right-click
-    // menu open every frame is a full one, so the lights never go over the menu
-    let menu = k == Kind::Start && menu_open();
+    // RGB lighting that moves: this frame without its lit edges (and without the right-click menu) is kept, the edges go
+    // on top, then the menu. The lighting-only frames in between draw the same (light_into), so the lights never go over
+    // the menu and an open menu costs no full frames
     let lit = k == Kind::Start && lighting().0 != 0 && animations_on() && LIT.with_borrow(|l| !l.is_empty());
-    LIGHT_NEXT.set(lit && !menu);
+    LIGHT_NEXT.set(lit);
     if lit {
-        if !menu {
-            keep_layer(dc, cr.right, cr.bottom);
-        }
+        keep_layer(dc, cr.right, cr.bottom);
         draw_lights(dc, now_ms());
         LAST_LIGHT.set(now_ms());
-        if menu {
-            BUSY.set(true);
-        }
     }
-    if menu {
+    if k == Kind::Start && menu_open() {
         paint_start_menu(dc, f_txt, f_small, f_glyph, f_semi, role_fonts()[crate::fonts::TEXT]);
     }
-    FRAME_LAYOUT.set(None); // only for this frame's own hit rectangles
+    // this frame's own hit rectangles took it; the hover's take it until the next frame (clicks and drags lay Start out
+    // again)
+    LAST_LAYOUT.set(FRAME_LAYOUT.take().map(|l| (w, l)));
     lap("overlays");
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     lap("blit");

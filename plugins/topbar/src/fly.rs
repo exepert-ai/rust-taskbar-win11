@@ -453,6 +453,17 @@ const SL_PCT_W: i32 = 46; // room at the right end of a slider row for its perce
 const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
+/// Hover keys of Start's elements (each one's fade in HV): every kind has a range of its own, so no two elements share a
+/// fade (the right-click menu's rows once took the A-Z rows' keys: neither lit up). All of them are flyout keys
+/// (>= 1_000_000, cleared when a flyout opens); the bar's own stay below that.
+pub(super) const HK_PIN: i32 = 2_000_000; // + the pin's index (tiles style)
+pub(super) const HK_ROW: i32 = 3_000_000; // + the A-Z row
+pub(super) const HK_SLOT: i32 = 4_000_000; // + the tile's slot (sections style)
+pub(super) const HK_PAGE: i32 = 5_000_000; // the page switch
+pub(super) const HK_HEAD: i32 = 6_000_000; // + the group heading's item
+pub(super) const HK_MEMBER: i32 = 7_000_000; // + the member of the open folder card
+pub(super) const HK_CHROME: i32 = 8_000_000; // + 0 keyboard, 1 Mod store, 2 folder card title, 10 + n footer button n
+
 const CTX_W: i32 = 196; // right-click menu width, logical px
 const CTX_ROW: i32 = 34;
 
@@ -534,31 +545,38 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let layout = FRAME_LAYOUT.with_borrow(|l| l.clone()).unwrap_or_else(|| std::rc::Rc::new(start_layout(w)));
             let sy = SCROLL_Y.get();
             let query_empty = QUERY.with_borrow(|q| q.is_empty());
-            let mut v = Vec::new();
+            let mut v = Vec::with_capacity(layout.nodes.len() + 16);
+            // the viewport and the list's top once, not for every node (the hover's hit test runs on every mouse move)
+            let (ly, vp_top, vp_bot) = (list_y(), sc(list_y()), sc(start_vp_bottom()));
+            let place = |left: i32, top: i32, right: i32, bottom: i32, scroll: i32| {
+                let (dy, rc) = (ly - scroll, r(left, 0, right, 0));
+                let (top, bottom) = (sc(top + dy).max(vp_top), sc(bottom + dy).min(vp_bot));
+                (bottom > top).then_some(RECT { top, bottom, ..rc })
+            };
             for node in &layout.nodes {
                 match *node {
                     StartNode::PinTile { idx, left, top, right, bottom } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                        if let Some(rc) = place(left, top, right, bottom, sy) {
                             v.push((rc, Act::PinItem(idx)));
                         }
                     }
                     StartNode::AppRow { idx, left, top, right, bottom, .. } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, pane_sy(layout.split, left))) {
+                        if let Some(rc) = place(left, top, right, bottom, pane_sy(layout.split, left)) {
                             v.push((rc, Act::App(idx)));
                         }
                     }
                     StartNode::SectionTile { slot, left, top, right, bottom, .. } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                        if let Some(rc) = place(left, top, right, bottom, sy) {
                             v.push((rc, Act::PinSlot(slot)));
                         }
                     }
                     StartNode::PageSwitch { top, bottom, .. } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(w - 24 - PAGE_SWITCH_W, top, w - 16, bottom, sy)) {
+                        if let Some(rc) = place(w - 24 - PAGE_SWITCH_W, top, w - 16, bottom, sy) {
                             v.push((rc, Act::AllPage));
                         }
                     }
                     StartNode::GroupHeader { item, left, top, right, bottom, .. } => {
-                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                        if let Some(rc) = place(left, top, right, bottom, sy) {
                             v.push((rc, Act::GroupHead(item)));
                         }
                     }
@@ -638,6 +656,22 @@ fn handle_group_rename_char(c: u32) {
 
 fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+/// What the pointer is over, for the hover. Start's takes the layout of the frame on screen (when it is for this width):
+/// a mouse move no longer lays all of Start out again. Clicks and drags still do.
+fn hover_at(k: Kind, x: i32, y: i32) -> Option<Act> {
+    let w = size(k).0;
+    let last = if k == Kind::Start { LAST_LAYOUT.with_borrow(|l| l.as_ref().filter(|(lw, _)| *lw == w).map(|(_, l)| l.clone())) } else { None };
+    let kept = last.is_some();
+    if kept {
+        FRAME_LAYOUT.set(last);
+    }
+    let a = act_at(k, x, y).map(|a| a.1);
+    if kept {
+        FRAME_LAYOUT.set(None);
+    }
+    a
 }
 
 // ---------- open / close ----------
@@ -1501,12 +1535,16 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     slide(a, x, rc);
                 }
             }
-            let o = act_at(k, x, y).map(|a| a.1);
+            let o = hover_at(k, x, y);
             if OVER.replace(o) != o || DRAG.get() != 0 {
                 if k == Kind::Start && menu_open() {
                     menu_hover(hw);
                 }
                 InvalidateRect(hw, null(), 0);
+                // drawn at the next refresh even while the mouse keeps moving: WM_PAINT waits for every pending input
+                // message, the frame clock's message does not
+                PAINT_NEXT.set(true);
+                request_frame(hw);
             }
         }
         WM_LBUTTONDOWN => {
@@ -1971,5 +2009,20 @@ mod tile_tests {
         assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
         assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(moved(o, 4, 4), o);
+    }
+}
+
+#[cfg(test)]
+mod hover_key_tests {
+    use super::*;
+
+    #[test]
+    fn hover_keys_of_different_kinds_never_meet() {
+        let mut starts = [HK_PIN, HK_ROW, HK_SLOT, HK_PAGE, HK_HEAD, HK_MEMBER, HK_CHROME];
+        starts.sort();
+        for pair in starts.windows(2) {
+            assert!(pair[1] - pair[0] >= 1_000_000, "each kind has a million keys of its own");
+        }
+        assert!(starts[0] >= 1_000_000, "flyout keys: cleared when a flyout opens");
     }
 }

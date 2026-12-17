@@ -137,6 +137,18 @@ pub fn bench(what: &str, frames: usize, report: &str) {
         for (k, ms) in parts {
             out.push_str(&format!("  {k:<12} {:.3}\r\n", ms / frames.max(1) as f64));
         }
+        // the hover's hit test, per mouse move: Start laid out again (as it was) or the frame's layout kept
+        let points: Vec<(i32, i32)> = (0..2000).map(|i| ((i * 37) % cr.right.max(1), (i * 53) % cr.bottom.max(1))).collect();
+        let per_call = |f: &dyn Fn(i32, i32) -> Option<Act>| {
+            let t = Instant::now();
+            for &(x, y) in &points {
+                std::hint::black_box(f(x, y));
+            }
+            t.elapsed().as_secs_f64() * 1e6 / points.len() as f64
+        };
+        let fresh = per_call(&|x, y| act_at(Kind::Start, x, y).map(|a| a.1));
+        let kept = per_call(&|x, y| hover_at(Kind::Start, x, y));
+        out.push_str(&format!("hover hit test us per move: laid out again {fresh:.1}, the frame's layout {kept:.1}\r\n"));
         // RGB lighting alone: the layer and the lights over it
         if LIGHT_NEXT.get() {
             let mut lt = Vec::new();

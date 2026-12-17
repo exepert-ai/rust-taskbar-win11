@@ -1177,13 +1177,6 @@ pub(super) fn start_node_rect(left: i32, top: i32, right: i32, bottom: i32, scro
     r(left, top + dy, right, bottom + dy)
 }
 
-/// Clips a physical client RECT vertically to Start's scroll viewport.
-pub(super) fn clip_to_vp(rc: RECT) -> Option<RECT> {
-    let top = rc.top.max(sc(list_y()));
-    let bottom = rc.bottom.min(sc(start_vp_bottom()));
-    if bottom > top { Some(RECT { top, bottom, ..rc }) } else { None }
-}
-
 pub(super) fn pin_tile_rect(w: i32, idx: usize) -> Option<RECT> {
     let sy = SCROLL_Y.get();
     start_layout(w).nodes.into_iter().find_map(|n| match n {

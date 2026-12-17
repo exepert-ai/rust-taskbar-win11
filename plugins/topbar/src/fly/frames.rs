@@ -20,6 +20,9 @@ thread_local! {
     pub(super) static LIT_CLIP: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
     // Start's layout while one frame draws it (its hit rectangles need it too: computed once)
     pub(super) static FRAME_LAYOUT: RefCell<Option<std::rc::Rc<StartLayout>>> = const { RefCell::new(None) };
+    // the layout of the frame on screen and the width it was made for: the hover's hit test takes it (a mouse move does
+    // not lay Start out again)
+    pub(super) static LAST_LAYOUT: RefCell<Option<(i32, std::rc::Rc<StartLayout>)>> = const { RefCell::new(None) };
 }
 
 struct Clock {

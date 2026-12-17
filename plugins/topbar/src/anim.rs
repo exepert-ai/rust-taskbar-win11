@@ -69,6 +69,26 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
     ease(v)
 }
 
+/// How long a hover highlight takes to go once the pointer has left (ms).
+pub(super) const HOVER_OUT_MS: f32 = 110.0;
+
+/// A hover that answers at once: 1.0 the moment the pointer is on the element, then a short fade when it leaves that
+/// drops fastest at first (none with `animate` off). Sets BUSY while it fades.
+pub(super) unsafe fn hover_t(key: i32, on: bool, animate: bool) -> f32 {
+    let now = now_ms();
+    let v = HV.with_borrow_mut(|m| {
+        let e = m.entry(key).or_insert((0.0, now));
+        let dt = now.saturating_sub(e.1).min(50) as f32;
+        e.1 = now;
+        e.0 = if on { 1.0 } else if animate { (e.0 - dt / HOVER_OUT_MS).max(0.0) } else { 0.0 };
+        e.0
+    });
+    if !on && v > 0.0 {
+        BUSY.set(true);
+    }
+    v * v
+}
+
 /// Rounded highlight that fades in and out; `from` is the colour it sits on. A click also flashes it in the accent colour.
 pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     // The notification area is a single selection. Never retain a trail across cells.
@@ -141,5 +161,30 @@ mod tests {
         assert_eq!(unsafe { now_ms() }, 123_456);
         CLOCK.set(0);
         assert_ne!(unsafe { now_ms() }, 123_456);
+    }
+
+    #[test]
+    fn hover_is_there_at_once_and_goes_in_a_short_fade() {
+        unsafe {
+            let key = 987_654_321;
+            CLOCK.set(10_000);
+            assert_eq!(hover_t(key, false, true), 0.0, "never hovered: nothing");
+            assert_eq!(hover_t(key, true, true), 1.0, "the pointer on it: full at once");
+            CLOCK.set(10_030);
+            let fading = hover_t(key, false, true);
+            assert!(fading > 0.0 && fading < 0.6, "leaving: fading, fastest at first ({fading})");
+            // a frame every 10 ms: gone once the fade's time has passed since the pointer left
+            let mut t = 10_030;
+            while t < 10_030 + HOVER_OUT_MS as u64 {
+                t += 10;
+                CLOCK.set(t);
+                hover_t(key, false, true);
+            }
+            assert_eq!(hover_t(key, false, true), 0.0, "gone within the fade");
+            hover_t(key, true, false);
+            CLOCK.set(10_200);
+            assert_eq!(hover_t(key, false, false), 0.0, "animations off: gone at once");
+            CLOCK.set(0);
+        }
     }
 }

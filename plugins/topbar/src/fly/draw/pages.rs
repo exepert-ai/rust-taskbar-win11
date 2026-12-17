@@ -580,6 +580,12 @@ fn tile_inset(rc: RECT) -> RECT {
     RECT { left: rc.left + sc(4), top: rc.top + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(3) }
 }
 
+/// The hover of something on a group's card: a lift of the card's own colour (from Start's background it showed as a
+/// dark hole in the card).
+fn hover_on(under: u32) -> u32 {
+    if style().light() { mix(under, pal().dim, 0.1) } else { mix(under, pal().text, 0.08) }
+}
+
 fn subtle_hover() -> u32 {
     if style().light() { mix(pal().bg, pal().dim, 0.09) } else { mix(pal().bg, pal().text, 0.06) }
 }
@@ -691,6 +697,16 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
     }
 }
 
+/// Start's hover highlight: there the moment the pointer is on it, gone in a short fade (anim.rs `hover_t`; at once with
+/// animations off). A click still flashes it in the accent colour.
+unsafe fn sglow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
+    let t = hover_t(key, on, animations_on());
+    let p = press_t(key);
+    if t > 0.01 || p > 0.0 {
+        fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
     let rf = role_fonts();
@@ -701,7 +717,6 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let card = card();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let rs = rects(k);
     surface(dc, r(20, 20, w - 20, 56), card, sc(36));
     SelectObject(dc, f_glyph);
@@ -745,14 +760,14 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
     }
     if let Some(&(kr, ka)) = rs.iter().find(|(_, a)| *a == Act::Keyboard) {
-        g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
+        sglow(dc, HK_CHROME, hot(ka), kr, card, mix(card, pal().text, 0.1), sc(14));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER); // keyboard
         SelectObject(dc, f_txt);
     }
     if let Some(&(sr, sa)) = rs.iter().find(|(_, a)| *a == Act::Store) {
         let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+        sglow(dc, HK_CHROME + 1, hot(sa), sr, tint, mix(tint, pal().accent, 0.12), sc(12));
         fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER); // shopping bag
@@ -803,6 +818,18 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     }).collect();
     // each group's place in order (the loose pins are 0): Start's opening raises them one after another
     let group_order: HashMap<usize, usize> = layout.nodes.iter().filter_map(|n| if let StartNode::GroupHeader { item, .. } = *n { Some(item) } else { None }).enumerate().map(|(k, item)| (item, k + 1)).collect();
+    // each group's card colour (with cards): its tiles light up from it
+    let group_base: HashMap<usize, u32> = if so.pad > 0 {
+        layout.nodes.iter().filter_map(|n| match n {
+            StartNode::GroupHeader { item, label, .. } => {
+                let order = group_order.get(item).copied().unwrap_or(1);
+                Some((*item, group_color(label, order.saturating_sub(1)).map_or(card_base, |c| mix(card_base, c, tint))))
+            }
+            _ => None,
+        }).collect()
+    } else {
+        HashMap::new()
+    };
     let anim_now = now_ms();
     let shift = |rc: RECT, dx: i32, dy: i32| RECT { left: rc.left + dx, top: rc.top + dy, right: rc.right + dx, bottom: rc.bottom + dy };
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
@@ -890,7 +917,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 let held = sec_drag.is_some_and(|d| d.src == SecSrc::Group(*item));
                 if sec_drag.is_none() {
                     let hit = start_node_rect(*left + 4, *top + 2, *right - 4, *bottom - 2, sy);
-                    glow(dc, 6_000_000 + *item as i32, over == Some(Act::GroupHead(*item)), hit, pal().bg, hov, sc(6));
+                    // a heading inside its card lights up from the card's colour
+                    let (under, lift) = if so.pad > 0 && !so.head_above { (base, hover_on(base)) } else { (pal().bg, hov) };
+                    sglow(dc, HK_HEAD + *item as i32, over == Some(Act::GroupHead(*item)), hit, under, lift, sc(6));
                 }
                 lap("c-card");
                 crate::fly::sprites::label(dc, f_head, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { head_c }, false);
@@ -934,11 +963,16 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     continue;
                 }
                 let sel = *slot == SEL.get();
-                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                // what the tile sits on: its group's card, or Start's background
+                let (under, lift) = match src {
+                    crate::start_pins::AppRef::Member(g, _) => group_base.get(g).map_or((pal().bg, hov), |&b| (b, hover_on(b))),
+                    _ => (pal().bg, hov),
+                };
+                let base = if sel { mix(under, pal().accent, 0.12) } else { under };
                 if sel {
                     fill(dc, box_rc, base, sc(8));
                 }
-                glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                sglow(dc, HK_SLOT + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(lift, pal().accent, 0.16) } else { lift }, sc(8));
                 lap("t-glow");
                 draw_sized_tile(dc, rc, path, *size, &apps, card, f_apps.unwrap_or(f_small), f_apps.unwrap_or(f_txt), px, ipx, labels);
                 if let Some(saved) = clipped {
@@ -950,7 +984,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
-                glow(dc, 5_000_000, over == Some(Act::AllPage), rc, pal().bg, hov, sc(8));
+                sglow(dc, HK_PAGE, over == Some(Act::AllPage), rc, pal().bg, hov, sc(8));
                 SelectObject(dc, f_small);
                 let label = if *to_all {
                     t!("Все приложения ›", "All apps ›", ja: "すべてのアプリ ›", pt: "Todos os apps ›", zh: "所有应用 ›", es: "Todas las apps ›", de: "Alle Apps ›", fr: "Toutes les apps ›")
@@ -993,7 +1027,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                sglow(dc, HK_PIN + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
@@ -1014,7 +1048,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::App(*idx));
-                glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                sglow(dc, HK_ROW + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
                 if sel && !*tile {
                     fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                 }
@@ -1085,7 +1119,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     for (rc, a) in &rs {
         if let Act::Power(p) = *a {
             let armed = CONFIRM.get() == p as i32;
-            glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
+            sglow(dc, HK_CHROME + 10 + p as i32, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
             SelectObject(dc, f_glyph);
             text(dc, footer_glyph(p), *rc, pal().text, DT_CENTER);
         }
@@ -1227,7 +1261,7 @@ unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, apps: &[AppEntry], card: u32
         }
         BUSY.set(true);
     } else {
-        glow(dc, title_rc.top * 4096 + title_rc.left + 1_000_000, !drag_on && over == Some(Act::PinGroupTitle), title_rc, card, mix(card, pal().text, 0.06), sc(8));
+        sglow(dc, HK_CHROME + 2, !drag_on && over == Some(Act::PinGroupTitle), title_rc, card, mix(card, pal().text, 0.06), sc(8));
         SelectObject(dc, f_title);
         text(dc, &gname, title_rc, pal().text, DT_CENTER);
     }
@@ -1243,7 +1277,7 @@ unsafe fn paint_open_group(dc: HDC, w: i32, h: i32, apps: &[AppEntry], card: u32
         let (gx, gy) = tile_glide_offset(&group_member_glide_key(mpath), now);
         let mrc = RECT { left: mrc.left + gx, top: mrc.top + gy, right: mrc.right + gx, bottom: mrc.bottom + gy };
         let box_rc = tile_inset(mrc);
-        glow(dc, 4_000_000 + j as i32, !drag_on && over == Some(Act::PinGroupMember(j)), box_rc, card, mix(card, pal().text, 0.06), sc(8));
+        sglow(dc, HK_MEMBER + j as i32, !drag_on && over == Some(Act::PinGroupMember(j)), box_rc, card, mix(card, pal().text, 0.06), sc(8));
         let item = crate::start_pins::StartItem::App(mpath.clone());
         draw_pin_tile(dc, mrc, &item, apps, card, f_small, f_txt, px);
     }
