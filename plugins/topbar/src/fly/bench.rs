@@ -161,7 +161,8 @@ pub fn bench(what: &str, frames: usize, report: &str) {
 
 /// Records `frames` frames of Start 33 ms apart on a set clock (saving one takes longer than that) into
 /// `<dir>\frame-NNN.png`: "lights" lets the RGB lighting run, "fold" folds the first open group and opens it again,
-/// "drag" holds the first loose tile over the first group's heading.
+/// "drag" holds the first loose tile over the first group's heading, "drag-card" over the empty part of its card, and
+/// "menu", "menu-group", "menu-empty" open Start's right-click menu with a submenu.
 unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
     let mut it = spec.splitn(3, ';');
     let (Some(kind), Some(frames), Some(dir)) = (it.next(), it.next().and_then(|n| n.trim().parse::<usize>().ok()), it.next()) else {
@@ -190,6 +191,50 @@ unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
             SEC_DRAG.set(Some(SecDrag { src: SecSrc::Tile(slot), down: at, cur: at, active: true }));
         }
     }
+    // "menu": the right-click menu of the first tile in a group, with Move to group open; "menu-group": a heading's,
+    // with Colour open; "menu-empty": the empty space's, with All apps list open; "drag-card": the first loose tile
+    // held over the empty bottom of the first group's card
+    if kind.starts_with("menu") || kind == "drag-card" {
+        let w = size(Kind::Start).0;
+        let layout = start_layout(w);
+        let dy = list_y() - SCROLL_Y.get(); // layout px to Start's logical px
+        let first_member = layout.nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { slot, src: crate::start_pins::AppRef::Member(..), left, bottom, .. } => Some((slot, left, bottom)),
+            _ => None,
+        });
+        let first_head = layout.nodes.iter().find_map(|n| match *n {
+            StartNode::GroupHeader { item, left, bottom, end, card, .. } => Some((item, left, bottom, end, card)),
+            _ => None,
+        });
+        match kind {
+            "menu" => {
+                if let Some((slot, l, b)) = first_member {
+                    if let Some(t) = target_of(Some(Act::PinSlot(slot)), 0) {
+                        bench_menu(t, (l + 48, b - 34 + dy), Some(Sub::MoveTo));
+                    }
+                }
+            }
+            "menu-group" => {
+                if let Some((item, l, b, ..)) = first_head {
+                    if let Some(t) = target_of(Some(Act::GroupHead(item)), 0) {
+                        bench_menu(t, (l + 60, b - 8 + dy), Some(Sub::Colour));
+                    }
+                }
+            }
+            "menu-empty" => bench_menu(Target::Empty, (w - 560, list_y() + 360), Some(Sub::AllApps)),
+            _ => {
+                let tile = layout.nodes.iter().find_map(|n| match *n {
+                    StartNode::SectionTile { slot, src: crate::start_pins::AppRef::Loose(_), .. } => Some(slot),
+                    _ => None,
+                });
+                if let (Some(slot), Some((_, _, _, end, (_, _, right)))) = (tile, first_head) {
+                    let s = SCALE.get();
+                    let at = (((right - 40) as f32 * s) as i32, ((end - 4 + dy) as f32 * s) as i32);
+                    SEC_DRAG.set(Some(SecDrag { src: SecSrc::Tile(slot), down: at, cur: at, active: true }));
+                }
+            }
+        }
+    }
     let mut t = now_ms();
     for i in 0..frames {
         crate::anim::CLOCK.set(t);
@@ -207,6 +252,7 @@ unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
     }
     crate::anim::CLOCK.set(0);
     SEC_DRAG.set(None);
+    close_menu();
 }
 
 /// How often the frame clock ticks on this PC, against the compositor's own refresh rate.

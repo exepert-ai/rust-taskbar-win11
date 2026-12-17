@@ -556,7 +556,7 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         });
 }
 
-unsafe fn cached_icon(wpath: &[u16], px: i32) -> HICON {
+pub(in crate::fly) unsafe fn cached_icon(wpath: &[u16], px: i32) -> HICON {
     ICONS.with_borrow_mut(|m| {
         if let Some(&ic) = m.get(wpath) {
             if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(wpath.to_vec())) {
@@ -714,7 +714,11 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         let field = r(20, 20, w - 20, 56);
         fill(dc, field, pal().accent, sc(36));
         fill(dc, inset(field, sc(1).max(1)), card, sc(36));
-        let old = APPS.lock().map(|a| app_name_for_path(&a, path)).unwrap_or_default();
+        // an app's name, or a group's (its heading's menu: Rename group)
+        let old = match group_rename_of(path) {
+            Some((_, name)) => name,
+            None => APPS.lock().map(|a| app_name_for_path(&a, path)).unwrap_or_default(),
+        };
         if buf.is_empty() {
             text(dc, &tf!("Новое имя для «{}» · Enter, Esc", "New name for “{}” · Enter, Esc", old), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
         } else {

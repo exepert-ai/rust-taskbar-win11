@@ -3,6 +3,7 @@
 
 mod pages;
 use pages::*;
+pub(super) use pages::cached_icon; // the right-click menu's header shows the app's icon
 use super::*;
 
 /// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
@@ -312,13 +313,23 @@ pub(super) unsafe fn render(wdc: HDC, cr: RECT, k: Kind) {
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_gs),
         Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
     }
-    // RGB lighting that moves: this frame without its lit edges is kept, and the edges go on top
+    // RGB lighting that moves: this frame without its lit edges is kept, and the edges go on top. With the right-click
+    // menu open every frame is a full one, so the lights never go over the menu
+    let menu = k == Kind::Start && menu_open();
     let lit = k == Kind::Start && lighting().0 != 0 && animations_on() && LIT.with_borrow(|l| !l.is_empty());
-    LIGHT_NEXT.set(lit);
+    LIGHT_NEXT.set(lit && !menu);
     if lit {
-        keep_layer(dc, cr.right, cr.bottom);
+        if !menu {
+            keep_layer(dc, cr.right, cr.bottom);
+        }
         draw_lights(dc, now_ms());
         LAST_LIGHT.set(now_ms());
+        if menu {
+            BUSY.set(true);
+        }
+    }
+    if menu {
+        paint_start_menu(dc, f_txt, f_small, f_glyph, f_semi, role_fonts()[crate::fonts::TEXT]);
     }
     FRAME_LAYOUT.set(None); // only for this frame's own hit rectangles
     lap("overlays");

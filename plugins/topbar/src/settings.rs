@@ -1054,6 +1054,15 @@ unsafe fn toggle_full(h: HWND) {
     InvalidateRect(h, null(), 0);
 }
 
+/// Bar settings at "Buttons on the bar", where Start's settings are (Start's right-click menu: Start settings...).
+pub(crate) unsafe fn start_settings() {
+    bar_settings();
+    let h = WIN.get();
+    if !h.is_null() {
+        goto(h, 3);
+    }
+}
+
 /// Opens the window, or brings the open one to the front.
 pub(crate) unsafe fn island_settings() {
     bar_settings();

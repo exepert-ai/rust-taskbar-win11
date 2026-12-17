@@ -554,72 +554,6 @@ pub(super) fn toggle_fold(name: &str) {
     }
 }
 
-/// A group heading's right-click menu: fold or unfold this group, or all of them (keyboard and menu-key users too).
-pub(super) unsafe fn group_menu(hw: HWND, item: usize, x: i32, y: i32) {
-    let Some(name) = PIN_LAYOUT.lock().unwrap().items.get(item).and_then(|it| match it {
-        crate::start_pins::StartItem::Group { name, .. } => Some(name.clone()),
-        _ => None,
-    }) else {
-        return;
-    };
-    let m = CreatePopupMenu();
-    let this = if is_collapsed(&name) { t!("Развернуть", "Expand", ja: "展開", pt: "Expandir", zh: "展开", es: "Expandir", de: "Aufklappen", fr: "Développer") } else { t!("Свернуть", "Collapse", ja: "折りたたむ", pt: "Recolher", zh: "折叠", es: "Contraer", de: "Zuklappen", fr: "Réduire") };
-    AppendMenuW(m, MF_STRING, 1, wide(this).as_ptr());
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Свернуть все группы", "Collapse all groups", ja: "すべてのグループを折りたたむ", pt: "Recolher todos os grupos", zh: "折叠所有分组", es: "Contraer todos los grupos", de: "Alle Gruppen zuklappen", fr: "Réduire tous les groupes")).as_ptr());
-    AppendMenuW(m, MF_STRING, 3, wide(t!("Развернуть все группы", "Expand all groups", ja: "すべてのグループを展開", pt: "Expandir todos os grupos", zh: "展开所有分组", es: "Expandir todos los grupos", de: "Alle Gruppen aufklappen", fr: "Développer tous les groupes")).as_ptr());
-    // Colour: the palette's colours (or a vivid set), the picker, the theme's
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    let sub = CreatePopupMenu();
-    let own = own_color(&name);
-    AppendMenuW(sub, MF_STRING | if own.is_none() { MF_CHECKED } else { 0 }, 100, wide(t!("Цвет темы", "Theme colour", ja: "テーマの色", pt: "Cor do tema", zh: "主题颜色", es: "Color del tema", de: "Designfarbe", fr: "Couleur du thème")).as_ptr());
-    AppendMenuW(sub, MF_SEPARATOR, 0, null());
-    let pal = card_palette().unwrap_or(&crate::color::PALETTES[0]);
-    let mut bitmaps = Vec::new();
-    for (k, &c) in pal.colors.iter().enumerate() {
-        let b = swatch_bitmap(c, sc(16));
-        bitmaps.push(b);
-        AppendMenuW(sub, MF_STRING | if own == Some(c) { MF_CHECKED } else { 0 }, 101 + k, wide(&crate::color::hex(c)).as_ptr());
-        let mut mi: MENUITEMINFOW = zeroed();
-        mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
-        mi.fMask = MIIM_BITMAP;
-        mi.hbmpItem = b;
-        SetMenuItemInfoW(sub, 101 + k as u32, 0, &mi);
-    }
-    AppendMenuW(sub, MF_SEPARATOR, 0, null());
-    AppendMenuW(sub, MF_STRING, 120, wide(t!("Другой цвет…", "Custom colour…", ja: "カスタムの色…", pt: "Cor personalizada…", zh: "自定义颜色…", es: "Color personalizado…", de: "Eigene Farbe…", fr: "Couleur personnalisée…")).as_ptr());
-    AppendMenuW(m, MF_POPUP, sub as usize, wide(t!("Цвет", "Colour", ja: "色", pt: "Cor", zh: "颜色", es: "Color", de: "Farbe", fr: "Couleur")).as_ptr());
-    let mut pt = POINT { x, y };
-    ClientToScreen(hw, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
-    DestroyMenu(m);
-    for b in bitmaps {
-        DeleteObject(b);
-    }
-    match cmd {
-        1 => toggle_fold(&name),
-        2 => fold_all(true),
-        3 => fold_all(false),
-        100 => set_group_color(&name, None),
-        101..=108 => set_group_color(&name, pal.colors.get(cmd as usize - 101).copied()),
-        120 => {
-            let index = PIN_LAYOUT.lock().unwrap().items.iter().take(item).filter(|it| matches!(it, crate::start_pins::StartItem::Group { .. })).count();
-            let start = group_color(&name, index);
-            let target = name.clone();
-            crate::color_picker::open(hw, &tf!("Цвет «{}»", "Colour for “{}”", name), start, mix(card(), pal_text(), 0.03), std::rc::Rc::new(move |c, _last| {
-                set_group_color(&target, c); // written a moment after the last change
-                repaint_start();
-            }));
-        }
-        _ => return,
-    }
-    InvalidateRect(hw, null(), 0);
-}
-
-fn pal_text() -> u32 {
-    pal().text
-}
-
 /// Each group's own colour by lower-case name; `%APPDATA%\\topbar-start-group-colors.txt`, "name<TAB>#RRGGBB" lines.
 static GROUP_COLORS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 
@@ -710,23 +644,55 @@ pub(crate) fn card_tint() -> f32 {
     }
 }
 
-/// A small square of colour for a menu item (32-bit, opaque).
-unsafe fn swatch_bitmap(c: u32, s: i32) -> HBITMAP {
-    let (b, bits) = dib(s, s);
-    if b.is_null() || bits.is_null() {
-        return b;
+/// Moves `old`'s entry of a by-name map to `new` (case-insensitive keys). true: there was one.
+pub(super) fn rekey<V>(m: &mut HashMap<String, V>, old: &str, new: &str) -> bool {
+    match m.remove(&old.to_lowercase()) {
+        Some(v) => {
+            m.insert(new.to_lowercase(), v);
+            true
+        }
+        None => false,
     }
-    let (r, g, bl) = crate::color::channels(c);
-    let edge = mix(c, 0, 0.35);
-    let (er, eg, eb) = crate::color::channels(edge);
-    for y in 0..s {
-        for x in 0..s {
-            let border = x == 0 || y == 0 || x == s - 1 || y == s - 1;
-            let (r, g, bl) = if border { (er, eg, eb) } else { (r, g, bl) };
-            *bits.add((y * s + x) as usize) = 0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | bl as u32;
+}
+
+/// Renames the group at `items[item]` from `old` (the heading's menu, typed into the search field); its own colour and
+/// whether it is folded go with it (both are kept by name).
+pub(super) fn rename_group_at(item: usize, old: &str, new: &str) {
+    let renamed = {
+        let mut layout = PIN_LAYOUT.lock().unwrap();
+        let still = matches!(layout.items.get(item), Some(crate::start_pins::StartItem::Group { name, .. }) if name.eq_ignore_ascii_case(old));
+        if !still || !layout.rename_group(item, new) {
+            return;
+        }
+        save_pins(&layout);
+        match layout.items.get(item) {
+            Some(crate::start_pins::StartItem::Group { name, .. }) => name.clone(),
+            _ => return,
+        }
+    };
+    if renamed.to_lowercase() == old.to_lowercase() {
+        return;
+    }
+    let save = !NO_SAVE.get();
+    {
+        let mut g = GROUP_COLORS.lock().unwrap();
+        if let Some(m) = g.as_mut() {
+            if rekey(m, old, &renamed) && save {
+                save_later(group_colors_file(), serialize_group_colors(m));
+            }
         }
     }
-    b
+    let mut g = COLLAPSED.lock().unwrap();
+    if let Some(set) = g.as_mut() {
+        if set.remove(&old.to_lowercase()) {
+            set.insert(renamed.to_lowercase());
+            if save {
+                let mut v: Vec<&String> = set.iter().collect();
+                v.sort();
+                save_later(collapsed_file(), v.into_iter().map(|n| format!("{n}\n")).collect::<String>());
+            }
+        }
+    }
 }
 
 /// Folds or unfolds every group (the heading's right-click menu).

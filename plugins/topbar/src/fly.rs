@@ -16,6 +16,8 @@ pub(crate) use bench::bench;
 pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_count, start_icon_px};
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
+mod start_menu; // Start's own right-click menu
+use start_menu::*;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
 use radio::*;
@@ -23,8 +25,7 @@ use resize::*;
 use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
-use menus::app_menu; // ours, not the bar's of the same name
-use draw::{free_back, light_frame, light_into, paint, render}; // ours, not the bar's of the same name
+use draw::{cached_icon, free_back, light_frame, light_into, paint, render}; // ours, not the bar's of the same name
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
@@ -79,6 +80,8 @@ enum Act {
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
+    SMenu(u8, u16, u8), // Start's right-click menu: panel (0 the menu, 1 its submenu), row, colour cell (0: the row)
+    SMenuOff,           // all of Start beside the open menu: a click there only closes it
 }
 
 #[derive(Clone, Copy)]
@@ -583,6 +586,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     }
                 }
             }
+            v.extend(menu_rects()); // the right-click menu over everything
             v
         }
     }
@@ -595,7 +599,10 @@ fn handle_tile_rename_char(c: u32) {
         27 => TILE_RENAME.set(None),
         13 => {
             if let Some((path, name)) = TILE_RENAME.take() {
-                set_custom_name(&path, &name);
+                match group_rename_of(&path) {
+                    Some((item, old)) => rename_group_at(item, &old, &name), // a group's heading (an empty name keeps it)
+                    None => set_custom_name(&path, &name),
+                }
                 PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
             }
         }
@@ -697,6 +704,7 @@ const MHEAD_H: i32 = 58;
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     free_back();
+    close_menu();
     SEC_DRAG.set(None);
     OPEN_PIN_GROUP.set(None);
     GROUP_RENAME.set(None);
@@ -918,6 +926,7 @@ pub fn toggle(k: Kind) {
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);
                 TILE_RENAME.set(None);
+                close_menu();
                 ALL_PAGE.set(false);
                 PIN_DRAG.set(None);
                 clear_tile_glide();
@@ -1125,6 +1134,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             close();
         }
         Act::Keyboard => touch_keyboard(), // the panel stays open: the keys go to its search field
+        Act::SMenu(..) | Act::SMenuOff => {} // Start's right-click menu takes its own clicks (WM_LBUTTONDOWN)
         Act::Store => {
             if open_store() {
                 close();
@@ -1378,6 +1388,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 close();
             }
         }
+        WM_TIMER if wp == 8 && k == Kind::Start => menu_timer(hw),
+        // the right-click menu is open: a click picks in it, or only closes it
+        WM_LBUTTONDOWN if k == Kind::Start && menu_open() => {
+            if menu_click(hw, act_at(k, x, y).map(|a| a.1)) {
+                close();
+                return 0;
+            }
+            InvalidateRect(hw, null(), 0);
+        }
+        WM_RBUTTONDOWN if k == Kind::Start && menu_open() => {
+            if !matches!(act_at(k, x, y), Some((_, Act::SMenu(..)))) {
+                close_menu(); // the button coming up opens it again where it is now
+            }
+            InvalidateRect(hw, null(), 0);
+        }
         WM_TIMER if wp == 7 => {
             KillTimer(hw, 7); // the size badge after Ctrl+arrows goes
             InvalidateRect(hw, null(), 0);
@@ -1478,6 +1503,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             let o = act_at(k, x, y).map(|a| a.1);
             if OVER.replace(o) != o || DRAG.get() != 0 {
+                if k == Kind::Start && menu_open() {
+                    menu_hover(hw);
+                }
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -1509,36 +1537,20 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 InvalidateRect(hw, null(), 0);
             }
         }
+        WM_RBUTTONUP if k == Kind::Start && menu_open() => {} // on the menu itself: nothing
         WM_RBUTTONUP => {
-            match (k, act_at(k, x, y)) {
-                (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
-                (Kind::Start, Some((_, Act::GroupHead(item)))) => group_menu(hw, item, x, y),
-                (Kind::Start, Some((_, Act::PinSlot(i)))) => {
-                    if let Some(path) = pin_slots().get(i).cloned() {
-                        app_menu_path(hw, &path, x, y);
-                    }
+            let hit = act_at(k, x, y);
+            if k == Kind::Start && !matches!(hit, Some((_, Act::Power(1 | 2)))) {
+                // Start's own menu: an app's, a group heading's, or the empty space's
+                let (lx, ly) = ((x as f32 / SCALE.get()) as i32, (y as f32 / SCALE.get()) as i32);
+                commit_group_rename();
+                if let Some(t) = target_of(hit.map(|a| a.1), ly) {
+                    open_menu(hw, t, (lx, ly));
                 }
-                (Kind::Start, Some((_, Act::PinItem(idx)))) => {
-                    let path = PIN_LAYOUT.lock().unwrap().items.get(idx).and_then(|it| match it {
-                        crate::start_pins::StartItem::App(p) => Some(p.clone()),
-                        crate::start_pins::StartItem::Group { .. } => None,
-                    });
-                    if let Some(path) = path {
-                        app_menu_path(hw, &path, x, y);
-                    }
-                }
-                (Kind::Start, Some((_, Act::PinGroupMember(m)))) => {
-                    commit_group_rename();
-                    let path = OPEN_PIN_GROUP.get().and_then(|og| {
-                        PIN_LAYOUT.lock().unwrap().items.get(og.idx).and_then(|it| match it {
-                            crate::start_pins::StartItem::Group { apps, .. } => apps.get(m).cloned(),
-                            _ => None,
-                        })
-                    });
-                    if let Some(path) = path {
-                        app_menu_path(hw, &path, x, y);
-                    }
-                }
+                InvalidateRect(hw, null(), 0);
+                return 0;
+            }
+            match (k, hit) {
                 (Kind::Start, Some((_, Act::Power(1)))) => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);
@@ -1609,6 +1621,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             }
         }
+        WM_MOUSEWHEEL if k == Kind::Start && menu_open() => {
+            let mut pt = POINT { x, y };
+            ScreenToClient(hw, &mut pt);
+            menu_wheel(hw, (wp >> 16) as i16 > 0, ((pt.x as f32 / SCALE.get()) as i32, (pt.y as f32 / SCALE.get()) as i32));
+        }
         WM_MOUSEWHEEL => {
             if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() {
                 let up = (wp >> 16) as i16 > 0;
@@ -1627,6 +1644,16 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 InvalidateRect(hw, null(), 0);
             }
         }
+        // the right-click menu has the keyboard while it is open
+        WM_KEYDOWN | WM_SYSKEYDOWN if k == Kind::Start && menu_open() => menu_key(hw, wp as u16),
+        WM_CHAR if k == Kind::Start && menu_open() => {
+            if menu_char(hw, wp as u32) {
+                close();
+                return 0;
+            }
+        }
+        // Shift+F10 or the menu key: the menu of what the keyboard is on (lParam -1: not from the mouse)
+        WM_CONTEXTMENU if k == Kind::Start && lp == -1 => open_for_selection(hw),
         // Ctrl+arrows resize Start, as in Windows 10
         WM_KEYDOWN if k == Kind::Start && GetKeyState(VK_CONTROL as i32) < 0 && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) && GROUP_RENAME.with_borrow(|r| r.is_none()) && TILE_RENAME.with_borrow(|r| r.is_none()) => {
             key_step(hw, wp as u16);
