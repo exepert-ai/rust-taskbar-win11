@@ -197,6 +197,17 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
             }
+            {
+                // the last sidebar row: the page that is open, in Windows' own Settings
+                let i = a.pages.len() as i32;
+                let r = RECT { left: p(10), top: p(NAV_TOP + NAV_H * i), right: p(SIDE - 10), bottom: p(NAV_TOP + NAV_H * (i + 1) - 2) };
+                shape(mem, RECT { left: p(18), top: r.top - p(1), right: p(SIDE - 18), bottom: r.top }, t.sep, 0);
+                let s = p(26);
+                let tr = RECT { left: r.left + p(8), top: (r.top + r.bottom - s) / 2, right: r.left + p(8) + s, bottom: (r.top + r.bottom + s) / 2 };
+                text(mem, icon_s, "\u{E8A7}", tr, t.dim, DT_CENTER); // open in a new window
+                let label = winrust_common::t!("Параметры Windows ↗", "Windows Settings ↗", ja: "Windows の設定 ↗", pt: "Configurações do Windows ↗", zh: "Windows 设置 ↗", es: "Configuración de Windows ↗", de: "Windows-Einstellungen ↗", fr: "Paramètres Windows ↗");
+                text(mem, body, label, RECT { left: tr.right + p(12), ..r }, mix(t.dim, t.fg, 0.55), DT_LEFT);
+            }
             let Some(pg) = a.pages.get(a.page) else { return };
             let (cl, cr) = col(cw, a.dpi);
             text(mem, title, &pg.title, RECT { left: cl + p(4), top: p(18), right: cr, bottom: p(70) }, t.fg, DT_LEFT);

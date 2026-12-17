@@ -111,6 +111,10 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 }
             }
             Some(Act::Page(i)) => goto(hwnd, i),
+            Some(Act::Native) => {
+                let page = APP.with_borrow(|a| a.page);
+                winrust_common::settings::open_native(winrust_common::settings::native_uri(native_page_name(page)));
+            }
             Some(Act::Flip(k, n, v)) => {
                 if sys::set_hkcu_dword(k, n, v) {
                     if k == PERSONALIZE {

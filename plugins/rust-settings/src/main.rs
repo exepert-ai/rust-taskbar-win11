@@ -213,6 +213,15 @@ thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 /// Words that select each page, in the order of `pages()`.
 const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["about"]];
 
+/// The name `winrust_common::settings::native_uri` takes for page `i` (the right-click menu page has no Windows twin).
+fn native_page_name(i: usize) -> &'static str {
+    match i {
+        7 => "personalization",
+        MENU_PAGE => "",
+        _ => PAGE_KEYS.get(i).and_then(|k| k.first()).copied().unwrap_or(""),
+    }
+}
+
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
@@ -284,6 +293,8 @@ impl Map {
 enum Act {
     Menu(String, bool),
     Page(usize),
+    /// The sidebar's last item: this page in Windows' own Settings.
+    Native,
     Flip(&'static str, &'static str, u32),
     Do(Op),
     Pick(Op, usize), // open the list of values of the row at this index

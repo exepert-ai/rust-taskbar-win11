@@ -19,7 +19,9 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
     APP.with_borrow(|a| {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
         if x < p(SIDE) {
-            return row_at(y, p(NAV_TOP), p(NAV_H), a.pages.len()).map(Act::Page);
+            // one more row under the pages: "Open in Windows Settings"
+            let n = a.pages.len();
+            return row_at(y, p(NAV_TOP), p(NAV_H), n + 1).map(|i| if i == n { Act::Native } else { Act::Page(i) });
         }
         let rows = &a.pages.get(a.page)?.rows;
         match rows.get(row_at_scrolled(a, y)?)? {
