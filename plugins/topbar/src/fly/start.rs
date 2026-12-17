@@ -43,13 +43,24 @@ pub(crate) fn start_icon_px() -> i32 {
 }
 
 /// A tile's height for icons `icon` logical px: room for the icon, its name and air around them.
+#[cfg(test)]
 pub(super) fn tile_h_for(icon: i32) -> i32 {
-    PIN_H.max(icon + 54)
+    tile_h_with(icon, 16)
 }
 
-/// A pinned tile's height now, logical px.
+/// A tile's height for icons `icon` and names `line` logical px tall.
+pub(super) fn tile_h_with(icon: i32, line: i32) -> i32 {
+    PIN_H.max(icon + 38 + line)
+}
+
+/// A pinned tile's height now, logical px (the icons' size and the app names' font).
 pub(super) fn pin_h() -> i32 {
-    tile_h_for(start_icon_logical())
+    tile_h_with(start_icon_logical(), crate::fonts::pick(crate::fonts::APPS).map_or(16, |f| crate::fonts::line_h(f.size)))
+}
+
+/// A row of the A-Z list, logical px: taller for a bigger app names font.
+pub(super) fn list_h() -> i32 {
+    LIST_H.max(crate::fonts::pick(crate::fonts::APPS).map_or(0, |f| crate::fonts::line_h(f.size) + 18))
 }
 pub(super) const LIST_H: i32 = 40;
 pub(super) const LETTER_H: i32 = 24;
@@ -305,10 +316,13 @@ pub(super) fn sec_opts_now() -> SecOpts<'static> {
         _ => GROUP_GAP,
     };
     let pad = if crate::opt(crate::Opt::StartGroupCards) != 0 { gap.max(8) } else { 0 };
-    let head_h = match crate::opt(crate::Opt::StartHeadSize) {
-        1 => GROUP_HEAD_H - 4,
-        2 => GROUP_HEAD_H + 10,
-        _ => GROUP_HEAD_H,
+    let head_h = match crate::fonts::pick(crate::fonts::HEADINGS) {
+        Some(f) => GROUP_HEAD_H.max(crate::fonts::line_h(f.size) + 14), // the heading's font sets its line
+        None => match crate::opt(crate::Opt::StartHeadSize) {
+            1 => GROUP_HEAD_H - 4,
+            2 => GROUP_HEAD_H + 10,
+            _ => GROUP_HEAD_H,
+        },
     };
     SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), head_above: crate::opt(crate::Opt::StartHeadAbove) != 0, size_of: &tile_size, open_of: &fold_open }
 }
@@ -1075,13 +1089,13 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                     }
                 }
             }
-            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
-            y += LIST_H;
+            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + list_h(), tile: false });
+            y += list_h();
         }
     } else {
         for idx in 0..app_count {
-            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
-            y += LIST_H;
+            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + list_h(), tile: false });
+            y += list_h();
         }
     }
 

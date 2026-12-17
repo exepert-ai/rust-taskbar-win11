@@ -233,6 +233,30 @@ pub(super) fn free_back() {
     }
 }
 
+thread_local! {
+    // Start's fonts for its headings, app names and text, when chosen (fonts.rs): (scale, generation) -> fonts
+    static ROLE_FONTS: RefCell<Option<((u32, u64), [Option<HFONT>; 3])>> = const { RefCell::new(None) };
+}
+
+/// The fonts chosen for Start's headings, app names and text (None: the theme's, as before).
+pub(super) unsafe fn role_fonts() -> [Option<HFONT>; 3] {
+    let key = (SCALE.get().to_bits(), crate::fonts::generation());
+    ROLE_FONTS.with_borrow_mut(|cache| {
+        if let Some((k, f)) = cache.as_ref() {
+            if *k == key {
+                return *f;
+            }
+            for x in f.iter().flatten() {
+                DeleteObject(*x);
+            }
+        }
+        forget_fits(); // labels measured in the old fonts
+        let f = [0, 1, 2].map(|r| crate::fonts::pick(r).map(|p| CreateFontW(-sc(p.size), 0, 0, 0, p.weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(&p.family).as_ptr())));
+        *cache = Some((key, f));
+        f
+    })
+}
+
 /// The ten fonts of the flyouts in this scale and these faces, made once.
 unsafe fn fonts() -> [HFONT; 10] {
     let key = (SCALE.get().to_bits(), wide(ui_face()), wide(winrust_common::style::icon_face()));

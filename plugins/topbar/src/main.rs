@@ -41,6 +41,8 @@ mod lang;
 mod settings;
 mod color; // colours of Start's group cards: RGB/HSV/HSL, contrast, palettes (pure)
 mod color_picker; // the colour picker window
+mod fonts; // Start's fonts: headings, app names, text (the file's format is pure)
+mod font_picker; // the font picker window
 mod settings_search; // the search of Bar settings: pure, testable on the host
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
@@ -1045,6 +1047,13 @@ fn main() {
             fly::PREVIEW.store(true, Relaxed);
             if p == "settings" {
                 settings::bar_settings();
+            } else if p == "fonts" {
+                // the font picker on its own, for the headings (nothing it picks is kept)
+                font_picker::open(GetDesktopWindow(), fonts::HEADINGS, winrust_common::style::ui_face(), std::rc::Rc::new(|_, last| {
+                    if last {
+                        PostQuitMessage(0);
+                    }
+                }));
             } else if p == "picker" {
                 // the colour picker on its own, for a group called Gaming (nothing it picks is kept)
                 color_picker::open(GetDesktopWindow(), "Colour for “Gaming”", Some(color::rgbx(0x8B5CF6)), winrust_common::style::card(), std::rc::Rc::new(|_, last| {

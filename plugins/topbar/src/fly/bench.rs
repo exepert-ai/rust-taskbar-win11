@@ -49,6 +49,15 @@ pub fn bench(what: &str, frames: usize, report: &str) {
     }
     unsafe {
         NO_SAVE.set(true);
+        // TOPBAR_BENCH_FONTS="headings=Segoe UI Variable Display;16;600|apps=Segoe UI;13;400": fonts for this run only
+        for part in std::env::var("TOPBAR_BENCH_FONTS").unwrap_or_default().split('|') {
+            if let Some((role, spec)) = part.split_once('=') {
+                let f: Vec<&str> = spec.split(';').collect();
+                if let (Some(r), 3) = (crate::fonts::ROLE_KEYS.iter().position(|k| *k == role.trim()), f.len()) {
+                    crate::fonts::set_pick(r, Some(crate::fonts::FontPick { family: f[0].to_string(), size: f[1].parse().unwrap_or(13), weight: f[2].parse().unwrap_or(400) }), false);
+                }
+            }
+        }
         // TOPBAR_BENCH_OPTS="start-card-palette=9,start-rgb=1": options for this run only (by their file names)
         for kv in std::env::var("TOPBAR_BENCH_OPTS").unwrap_or_default().split(',') {
             if let Some((k, v)) = kv.split_once('=') {

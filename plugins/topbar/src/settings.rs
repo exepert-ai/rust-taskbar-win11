@@ -292,6 +292,25 @@ unsafe fn pick_card_color() {
     }));
 }
 
+/// The font picker for one of Start's text roles, live in Start and in this window.
+unsafe fn pick_font(role: usize) {
+    crate::font_picker::open(WIN.get(), role, winrust_common::style::ui_face(), Rc::new(move |f, last| {
+        crate::fonts::set_pick(role, f, last);
+        let w = WIN.get();
+        if !w.is_null() {
+            InvalidateRect(w, null(), 0);
+        }
+        crate::fly::repaint_start();
+    }));
+}
+
+/// A row that opens the font picker for `role`.
+fn font_row(label: &str, role: usize) -> Row {
+    Row::new(label, Kind::Action, move |_| unsafe { pick_font(role) })
+        .hint(crate::fonts::summary(role))
+        .keys("font fonts typeface text size bold weight readability family")
+}
+
 /// Flips one of the parts a group's colour paints (the option stores what differs from heading + edge).
 fn flip_part(bit: u32) {
     crate::set_opt(Opt::StartCardParts, crate::opt(Opt::StartCardParts) ^ bit);
@@ -612,9 +631,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     r.confirm = true;
                     r
                 },
-                choice(t!("Заголовки групп", "Group headings", ja: "グループの見出し", pt: "Títulos dos grupos", zh: "分组标题", es: "Títulos de grupo", de: "Gruppenüberschriften", fr: "Titres de groupe"),
-                    &[(1u32, t!("Мелкие", "Small", ja: "小").to_string()), (0, t!("Обычные", "Normal", ja: "標準").to_string()), (2, t!("Крупные", "Large", ja: "大").to_string())],
-                    crate::opt(Opt::StartHeadSize), |v| crate::set_opt(Opt::StartHeadSize, v)),
                 toggle(t!("Заголовки цветом акцента", "Headings in the accent colour", ja: "見出しをアクセント色に", pt: "Títulos na cor de destaque", zh: "标题使用强调色", es: "Títulos en el color de énfasis", de: "Überschriften in der Akzentfarbe", fr: "Titres dans la couleur d’accentuation"), crate::opt(Opt::StartHeadAccent) != 0, || flip(Opt::StartHeadAccent)),
                 toggle(t!("Названия на плитках", "Names on tiles", ja: "タイルに名前を表示", pt: "Nomes nos blocos", zh: "磁贴上显示名称", es: "Nombres en los mosaicos", de: "Namen auf Kacheln", fr: "Noms sur les vignettes"), crate::opt(Opt::StartNoLabels) == 0, || flip(Opt::StartNoLabels)),
                 choice(t!("Значки на плитках", "Icons on tiles", ja: "タイルのアイコン", pt: "Ícones nos blocos", zh: "磁贴图标", es: "Iconos en los mosaicos", de: "Symbole auf Kacheln", fr: "Icônes des vignettes"),
@@ -628,6 +644,20 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Анимация", "Animations", ja: "アニメーション", pt: "Animações", zh: "动画", es: "Animaciones", de: "Animationen", fr: "Animations"), crate::opt(Opt::StartNoAnim) == 0, || flip(Opt::StartNoAnim))
                     .hint(t!("и по настройке Windows", "also follows Windows", ja: "Windows の設定にも従う", pt: "segue também o Windows", zh: "也遵循 Windows 设置", es: "también sigue a Windows", de: "folgt auch Windows", fr: "suit aussi Windows").to_string()),
                 toggle(t!("Список А–Я на отдельной странице", "A–Z list on its own page", ja: "A–Z の一覧を別ページに", pt: "Lista A–Z em página própria", zh: "A–Z 列表单独一页", es: "Lista A–Z en su propia página", de: "A–Z-Liste auf eigener Seite", fr: "Liste A–Z sur sa propre page"), crate::opt(Opt::StartAllPage) != 0, || flip(Opt::StartAllPage)),
+                head(t!("Шрифты", "Fonts", ja: "フォント", pt: "Fontes", zh: "字体", es: "Fuentes", de: "Schriften", fr: "Polices")),
+                font_row(t!("Шрифт заголовков", "Headings font", ja: "見出しのフォント", pt: "Fonte dos títulos", zh: "标题字体", es: "Fuente de los títulos", de: "Schrift der Überschriften", fr: "Police des titres"), crate::fonts::HEADINGS),
+                font_row(t!("Шрифт названий приложений", "App names font", ja: "アプリ名のフォント", pt: "Fonte dos nomes dos apps", zh: "应用名称字体", es: "Fuente de los nombres de apps", de: "Schrift der App-Namen", fr: "Police des noms d’applications"), crate::fonts::APPS),
+                font_row(t!("Шрифт текста Пуска", "Start text font", ja: "スタートの文字のフォント", pt: "Fonte do texto do Iniciar", zh: "开始菜单文字字体", es: "Fuente del texto de Inicio", de: "Schrift des Start-Texts", fr: "Police du texte de Démarrer"), crate::fonts::TEXT),
+                {
+                    let mut r = Row::new(t!("Шрифты темы", "Reset fonts", ja: "フォントをリセット", pt: "Restaurar fontes", zh: "重置字体", es: "Restablecer fuentes", de: "Schriften zurücksetzen", fr: "Réinitialiser les polices"), Kind::Action, |_| {
+                        crate::fonts::reset_all();
+                        crate::fly::repaint_start();
+                    })
+                    .hint(t!("все три — шрифтом темы", "all three back to the theme's", ja: "3 つともテーマのフォントに").to_string())
+                    .keys("font fonts reset default theme");
+                    r.confirm = true;
+                    r
+                },
                 head(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres")),
                 choice(t!("Win+I открывает", "Win+I opens", ja: "Win+I で開くもの", pt: "Win+I abre", zh: "Win+I 打开", es: "Win+I abre", de: "Win+I öffnet", fr: "Win+I ouvre"),
                     &[(false, t!("Параметры WinRust", "WinRust Settings").to_string()), (true, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置", es: "Configuración de Windows", de: "Windows-Einstellungen", fr: "Paramètres Windows").to_string())],

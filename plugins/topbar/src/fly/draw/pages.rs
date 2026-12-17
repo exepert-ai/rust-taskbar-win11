@@ -693,6 +693,8 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
 
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_title: HFONT, f_label: HFONT) {
+    let rf = role_fonts();
+    let (f_heads, f_apps, f_text) = (rf[crate::fonts::HEADINGS], rf[crate::fonts::APPS], rf[crate::fonts::TEXT]);
     let frame_layout = std::rc::Rc::new(start_layout(w)); // once a frame: rects() below takes it too
     FRAME_LAYOUT.set(Some(frame_layout.clone()));
     lap("layout");
@@ -704,7 +706,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     surface(dc, r(20, 20, w - 20, 56), card, sc(36));
     SelectObject(dc, f_glyph);
     text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
-    SelectObject(dc, f_txt);
+    SelectObject(dc, f_text.unwrap_or(f_txt)); // the search field in Start's text font
     let q = QUERY.with_borrow(|q| q.clone());
     let renaming = TILE_RENAME.with_borrow(|r| r.clone());
     if let Some((path, buf)) = &renaming {
@@ -775,11 +777,11 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let so = sec_opts_now();
     let labels = crate::opt(crate::Opt::StartNoLabels) == 0;
     let ipx = px; // loaded at the size chosen (Icons on tiles): drawn as it is
-    let f_head = match crate::opt(crate::Opt::StartHeadSize) {
+    let f_head = f_heads.unwrap_or(match crate::opt(crate::Opt::StartHeadSize) {
         1 => f_small,
         2 => f_semi,
         _ => f_label,
-    };
+    });
     let head_c = if crate::opt(crate::Opt::StartHeadAccent) != 0 { pal().accent } else { mix(pal().dim, pal().text, 0.6) };
     // the groups' colours: each one's own, a palette's, one for all (Bar settings and the heading's menu)
     let (parts, tint) = (parts_of(crate::opt(crate::Opt::StartCardParts)), card_tint());
@@ -832,7 +834,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
-                SelectObject(dc, f_semi);
+                SelectObject(dc, f_heads.unwrap_or(f_semi));
                 text(dc, heading, rc, pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
@@ -933,7 +935,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 }
                 glow(dc, 4_000_000 + *slot as i32, over == Some(Act::PinSlot(*slot)), box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
                 lap("t-glow");
-                draw_sized_tile(dc, rc, path, *size, &apps, card, f_small, f_txt, px, ipx, labels);
+                draw_sized_tile(dc, rc, path, *size, &apps, card, f_apps.unwrap_or(f_small), f_apps.unwrap_or(f_txt), px, ipx, labels);
                 if let Some(saved) = clipped {
                     RestoreDC(dc, saved);
                 }
@@ -958,7 +960,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
-                SelectObject(dc, f_label);
+                SelectObject(dc, f_text.unwrap_or(f_label));
                 text(dc, label, rc, pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
@@ -1029,11 +1031,12 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     }
                 }
                 if *tile {
-                    SelectObject(dc, f_small);
+                    SelectObject(dc, f_apps.unwrap_or(f_small));
                     text(dc, &app.name, RECT { left: rc.left + sc(6), top: rc.top + sc(16) + px, right: rc.right - sc(6), bottom: rc.bottom - sc(6) }, pal().text, DT_CENTER);
                     SelectObject(dc, f_txt);
                     continue;
                 }
+                SelectObject(dc, f_apps.unwrap_or(f_txt));
                 text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                 SelectObject(dc, f_small);
                 let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
@@ -1099,7 +1102,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         _ if !note.is_empty() => note,
         _ => std::env::var("USERNAME").unwrap_or_default(),
     } };
+    SelectObject(dc, f_text.unwrap_or(f_txt));
     text(dc, &hint, r(24, h - 52, w - 24 - 44 * footer_power().len() as i32, h - 12), pal().dim, DT_LEFT);
+    SelectObject(dc, f_txt);
 
     // Open Pinned Group overlay card + 140ms ease() expand animation
     if q.is_empty() {
