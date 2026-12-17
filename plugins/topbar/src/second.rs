@@ -156,9 +156,22 @@ pub(crate) unsafe fn restore_work_areas() {
 fn row(w: i32, n: i32, gap: i32, max: i32, side: i32, left: bool) -> (i32, i32) {
     let n = n.max(1);
     let room = w - 2 * side;
-    let bw = ((room + gap) / n - gap).clamp(max / 3, max);
+    let bw = ((room + gap) / n - gap).clamp(min_btn(max), max);
     let used = n * (bw + gap) - gap;
     (if left { gap } else { ((w - used) / 2).max(gap) }, bw)
+}
+
+/// The narrowest a button gets: three quarters of its width keeps the icon (and Start's tiles) whole; below it the
+/// row overflows into "›" instead of crushing every icon (a portrait screen is half as wide as the bar's contents).
+fn min_btn(max: i32) -> i32 {
+    max * 3 / 4
+}
+
+/// How many buttons of at least `min_btn` fit on a bar `w` wide with `side` kept free for the clock and tray.
+fn capacity(w: i32, gap: i32, max: i32, side: i32, left: bool) -> usize {
+    // centered rows keep `side` free at both ends; a left-aligned row only needs it at the right end (clock, tray)
+    let room = if left { w - side - 2 * gap } else { w - 2 * side };
+    ((room + gap) / (min_btn(max) + gap)).max(1) as usize
 }
 
 /// A button is about 1.5x the icon wide with a hair of air between buttons: tighter than Windows' 8 px padding so the row
@@ -253,9 +266,50 @@ unsafe fn choose(hwnd: HWND) {
 }
 
 /// The BTNS indices this bar shows, Start first.
+/// The "›" slot at the end of a row that is full: it lists the buttons that did not fit (a narrow or portrait screen).
+const MORE: usize = usize::MAX;
+const MORE_HIT: i32 = -40;
+
+/// The buttons this bar draws: as many as fit at a readable size, then "›" when some are left over.
 unsafe fn shown(w: HWND) -> Vec<usize> {
-    if crate::opt(crate::Opt::OwnMonitor) == 0 {
+    let mut r: RECT = zeroed();
+    GetClientRect(w, &mut r);
+    let side = clock_w() + TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W);
+    fit(&candidates(w), capacity(r.right, sc(BTN_GAP), sc(BTN_W), side, i18n::style::align_left()), MORE).0
+}
+
+/// The buttons behind "›".
+unsafe fn overflow(w: HWND) -> Vec<usize> {
+    let mut r: RECT = zeroed();
+    GetClientRect(w, &mut r);
+    let side = clock_w() + TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W);
+    fit(&candidates(w), capacity(r.right, sc(BTN_GAP), sc(BTN_W), side, i18n::style::align_left()), MORE).1
+}
+
+/// `list` cut to `cap` slots; when it is longer the last slot becomes `more`. (shown, left over)
+fn fit<T: Copy>(list: &[T], cap: usize, more: T) -> (Vec<T>, Vec<T>) {
+    if list.len() <= cap.max(1) {
+        return (list.to_vec(), Vec::new());
+    }
+    let keep = cap.max(2) - 1;
+    let mut shown = list[..keep].to_vec();
+    shown.push(more);
+    (shown, list[keep..].to_vec())
+}
+
+/// Every button this bar would show if there were room: Start first. Unless the main bar's order is asked for, the
+/// windows on this screen come next and pinned apps after them, and windows that live on another screen stay there.
+unsafe fn candidates(w: HWND) -> Vec<usize> {
+    if crate::opt(crate::Opt::OwnMonitor) == 0 && crate::opt(crate::Opt::SideBarSame) != 0 {
         return (0..BTNS.with_borrow(|b| b.len())).collect();
+    }
+    if crate::opt(crate::Opt::OwnMonitor) == 0 {
+        let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        return BTNS.with_borrow(|b| {
+            let here = |i: &usize| b[*i].wins.iter().any(|&x| MonitorFromWindow(x, MONITOR_DEFAULTTONEAREST) == mon);
+            let pinned = |i: &usize| b[*i].pin.is_some() && !here(i);
+            std::iter::once(0).chain((1..b.len()).filter(here)).chain((1..b.len()).filter(pinned)).collect()
+        });
     }
     let m = crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
     BTNS.with_borrow(|b| {
@@ -317,7 +371,11 @@ unsafe fn hit(w: HWND, x: i32) -> i32 {
         return if k == 0 { CHEV } else { TAPP + k as i32 - 1 };
     }
     let list = shown(w);
-    slots(r.right, &list).iter().enumerate().find(|&(_, &(sx, sw))| x >= sx && x < sx + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
+    slots(r.right, &list)
+        .iter()
+        .enumerate()
+        .find(|&(_, &(sx, sw))| x >= sx && x < sx + sw)
+        .map_or(NONE, |(idx, _)| if list[idx] == MORE { MORE_HIT } else { list[idx] as i32 })
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -345,6 +403,15 @@ unsafe fn paint(hwnd: HWND) {
     let slots = slots(cr.right, &list);
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
+            if i == MORE {
+                let (x, bw) = slots[slot];
+                let r = RECT { left: x, top, right: x + bw, bottom: bot };
+                if hot == MORE_HIT {
+                    fill(dc, r, pal().hover, sc(8));
+                }
+                text(dc, "›", r, pal().dim, DT_CENTER);
+                continue;
+            }
             let Some(b) = btns.get(i) else { continue };
             let (x, bw) = slots[slot];
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
@@ -435,6 +502,35 @@ unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
+/// "›": the buttons that did not fit, as a menu over this bar; a pick acts like a click on that button.
+unsafe fn more_menu(hwnd: HWND) {
+    let rest = overflow(hwnd);
+    if rest.is_empty() {
+        return;
+    }
+    let items = BTNS.with_borrow(|btns| {
+        rest.iter()
+            .filter_map(|&i| btns.get(i))
+            .map(|b| {
+                let mut m = fly::MItem::new(b.title.clone());
+                m.icon = match b.pin {
+                    Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
+                    None => b.icon,
+                };
+                m
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut b: RECT = zeroed();
+    GetWindowRect(hwnd, &mut b);
+    fly::menu(b.right - sc(120), None, items, move |k| {
+        if let Some(&i) = rest.get(k) {
+            unsafe { press_button(hwnd, i as i32, WM_LBUTTONDOWN) };
+        }
+    });
+    fly::move_to_bar(fly::Kind::Menu, b, at_top());
+}
+
 /// Start and the calendar open next to this bar instead of the primary one.
 unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
     fly::toggle_click(kind);
@@ -447,6 +543,7 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
+        MORE_HIT if msg == WM_LBUTTONDOWN => more_menu(hwnd),
         0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
         1.. => {
             let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
@@ -541,7 +638,33 @@ mod tests {
     fn buttons_centered_and_shrinking() {
         assert_eq!(row(1000, 3, 4, 44, 96, false), (430, 44));
         assert_eq!(row(1000, 3, 4, 44, 96, true), (4, 44));
-        let (x0, bw) = row(1000, 40, 4, 44, 96, false);
-        assert!(bw < 44 && x0 >= 96 && x0 + 40 * (bw + 4) <= 1000 - 96 + 4);
+        let n = capacity(1000, 4, 44, 96, false) as i32;
+        let (x0, bw) = row(1000, n, 4, 44, 96, false);
+        assert!(bw < 44 && bw >= min_btn(44) && x0 >= 96 && x0 + n * (bw + 4) <= 1000 - 96 + 4);
+    }
+
+    #[test]
+    fn a_portrait_screen_overflows_instead_of_crushing() {
+        // 1080 px wide, clock + a few tray icons on both ends, 40 pins and windows: the old row made them 12 px
+        let (w, gap, max, side) = (1080, 2, 36, 96 + 3 * 32);
+        let cap = capacity(w, gap, max, side, true);
+        let list: Vec<usize> = (0..40).collect();
+        let (shown, rest) = fit(&list, cap, MORE);
+        assert_eq!(shown.len(), cap);
+        assert_eq!(shown[0], 0, "Start stays first");
+        assert_eq!(*shown.last().unwrap(), MORE);
+        assert_eq!(shown.len() - 1 + rest.len(), 40, "every button is on the bar or behind \u{203a}");
+        let (x0, bw) = row(w, shown.len() as i32, gap, max, side, true);
+        assert!(bw >= min_btn(max) && x0 >= gap, "no button narrower than the floor, Start inside the screen");
+        assert!(x0 + shown.len() as i32 * (bw + gap) - gap <= w - side);
+    }
+
+    #[test]
+    fn a_row_that_fits_has_no_overflow() {
+        let list = [0usize, 1, 2];
+        assert_eq!(fit(&list, 10, MORE), (vec![0, 1, 2], vec![]));
+        assert_eq!(fit(&list, 3, MORE), (vec![0, 1, 2], vec![]));
+        assert_eq!(fit(&list, 2, MORE), (vec![0, MORE], vec![1, 2]));
+        assert_eq!(fit(&list, 1, MORE), (vec![0, MORE], vec![1, 2]), "Start and \u{203a} at least");
     }
 }

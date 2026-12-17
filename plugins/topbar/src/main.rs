@@ -244,8 +244,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate }
-pub(crate) const OPTS: [(Opt, &str); 33] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame }
+pub(crate) const OPTS: [(Opt, &str); 34] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -279,6 +279,7 @@ pub(crate) const OPTS: [(Opt, &str); 33] = [
     (Opt::NoDiscordCount, "topbar-no-discord-count.txt"), // 1: no unread count on Discord's button
     (Opt::NoPillSleep, "topbar-no-pill-sleep.txt"), // 1: no Sleep button in the pill by the clock
     (Opt::NoPillHibernate, "topbar-no-pill-hibernate.txt"), // 1: no Hibernate button in the pill
+    (Opt::SideBarSame, "topbar-side-same.txt"), // 1: bars on other screens list the main bar's buttons in its order
 ];
 
 thread_local! {

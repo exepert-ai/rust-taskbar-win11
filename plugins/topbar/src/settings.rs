@@ -367,6 +367,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     second::invalidate();
                     relook(true);
                 }),
+                toggle(t!("Панели других экранов: те же кнопки, что на основной", "Bars on other screens: same buttons as the main bar", ja: "他の画面のバー: メインと同じボタン", pt: "Barras de outras telas: mesmos botões da principal", zh: "其他屏幕的任务栏：与主任务栏相同的按钮", es: "Barras de otras pantallas: los mismos botones que la principal", de: "Leisten anderer Bildschirme: dieselben Schaltflächen", fr: "Barres des autres écrans : mêmes boutons que la barre principale"), crate::opt(Opt::SideBarSame) != 0, || {
+                    flip(Opt::SideBarSame);
+                    second::invalidate();
+                    relook(true);
+                }),
                 head(t!("Какие видны", "Which are shown", ja: "表示するボタン", pt: "Quais aparecem", zh: "显示哪些", es: "Cuáles se muestran", de: "Welche angezeigt werden", fr: "Éléments affichés", tr: "Hangileri görünsün?", tw: "顯示項目", ko: "표시할 항목")),
                 toggle(t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索", es: "Buscar", de: "Suche", fr: "Recherche", tr: "Ara", tw: "搜尋", ko: "검색"), crate::opt(Opt::NoSearch) == 0, tb(|| flip(Opt::NoSearch))),
                 toggle(t!("Широкое поле поиска", "Wide search field", ja: "幅の広い検索ボックス", pt: "Campo de pesquisa largo", zh: "宽搜索框", es: "Campo de búsqueda ancho", de: "Breites Suchfeld", fr: "Champ de recherche large", tr: "Geniş arama alanı", tw: "寬搜尋方塊", ko: "넓은 검색창"), crate::opt(Opt::SearchPill) != 0, tb(|| flip(Opt::SearchPill))),
