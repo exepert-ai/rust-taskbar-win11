@@ -786,6 +786,10 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         StartNode::GroupHeader { item, end, .. } => Some((item, end)),
         _ => None,
     }).collect();
+    // each group's place in order (the loose pins are 0): Start's opening raises them one after another
+    let group_order: HashMap<usize, usize> = layout.nodes.iter().filter_map(|n| if let StartNode::GroupHeader { item, .. } = *n { Some(item) } else { None }).enumerate().map(|(k, item)| (item, k + 1)).collect();
+    let anim_now = now_ms();
+    let shift = |rc: RECT, dx: i32, dy: i32| RECT { left: rc.left + dx, top: rc.top + dy, right: rc.right + dx, bottom: rc.bottom + dy };
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
     let apps = APPS.lock().unwrap();
 
@@ -816,14 +820,15 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 SelectObject(dc, f_txt);
             }
             StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded } => {
+                let rise = sec_rise(group_order.get(item).copied().unwrap_or(0), anim_now);
                 // the group's card first, under its heading and tiles
                 if so.pad > 0 {
-                    let cr = start_node_rect(*left - so.pad, *top - so.pad, *right + so.pad, *end, sy);
+                    let cr = shift(start_node_rect(*left - so.pad, *top - so.pad, *right + so.pad, *end, sy), 0, rise);
                     if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) {
                         surface(dc, cr, mix(card, pal().text, 0.03), sc(12));
                     }
                 }
-                let rc = start_node_rect(*left + 12, *top + 4, *right - 32, *bottom, sy);
+                let rc = shift(start_node_rect(*left + 12, *top + 4, *right - 32, *bottom, sy), 0, rise);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
@@ -836,12 +841,18 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { head_c }, DT_LEFT);
                 // the chevron: down while open, right while folded (a click on the heading folds it)
                 SelectObject(dc, f_glyph);
-                let chev = start_node_rect(*right - 30, *top + 4, *right - 6, *bottom, sy);
+                let chev = shift(start_node_rect(*right - 30, *top + 4, *right - 6, *bottom, sy), 0, rise);
                 text(dc, if *folded { "\u{E76C}" } else { "\u{E70D}" }, chev, if over == Some(Act::GroupHead(*item)) { pal().text } else { pal().dim }, DT_CENTER);
                 SelectObject(dc, f_txt);
             }
             StartNode::SectionTile { slot, src, size, left, top, right, bottom } => {
-                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                // a tile that moved glides from where it was; Start's opening raises its section into place
+                let k = match src {
+                    crate::start_pins::AppRef::Member(g, _) => group_order.get(g).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                let (gx, gy) = slots.get(*slot).map_or((0, 0), |p| sec_glide(p, *left, *top, anim_now));
+                let rc = shift(start_node_rect(*left, *top, *right, *bottom, sy), gx, gy + sec_rise(k, anim_now));
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }

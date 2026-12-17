@@ -872,6 +872,7 @@ pub fn toggle(k: Kind) {
                 names_load();
                 sizes_load();
                 collapsed_load();
+                sec_seen_clear();
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);
                 TILE_RENAME.set(None);

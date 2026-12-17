@@ -354,6 +354,45 @@ pub(super) fn fold_open(name: &str) -> f32 {
     })
 }
 
+thread_local! {
+    // where each sections tile was at the last paint, by lower-case path (layout px): a move glides from there
+    static SEC_SEEN: RefCell<HashMap<String, (i32, i32)>> = RefCell::new(HashMap::new());
+}
+
+/// Start opened: the first paint places tiles without gliding.
+pub(super) fn sec_seen_clear() {
+    SEC_SEEN.with_borrow_mut(HashMap::clear);
+}
+
+/// The glide (client px) of a sections tile now at layout (x, y): when it sat elsewhere at the last paint (a drop, a
+/// resize, a setting), it glides from there, eased over TILE_GLIDE_MS. While a group folds, the tiles under it follow
+/// the fold itself, so no glide starts then.
+pub(super) fn sec_glide(path: &str, x: i32, y: i32, now: u64) -> (i32, i32) {
+    let key = format!("sec:{}", path.to_lowercase());
+    let moved = SEC_SEEN.with_borrow_mut(|m| m.insert(key.clone(), (x, y)).filter(|&old| old != (x, y)));
+    let folding = FOLD.with_borrow(|m| !m.is_empty());
+    if let Some((ox, oy)) = moved {
+        if animations_on() && !folding {
+            let (cx, cy) = tile_glide_current(&key, now); // from where it is drawn right now
+            TILE_GLIDE.with_borrow_mut(|m| m.insert(key.clone(), (sc(ox - x) as f32 + cx, sc(oy - y) as f32 + cy, now)));
+        }
+    }
+    tile_glide_offset(&key, now)
+}
+
+/// Start opening: the `k`-th section (0 = the loose pins) rises 8 px into place, 20 ms after the one before it,
+/// over 180 ms. In client px, 0 once in place or with animations off.
+pub(super) fn sec_rise(k: usize, now: u64) -> i32 {
+    if !animations_on() {
+        return 0;
+    }
+    let t = (now.saturating_sub(T0.get() + 20 * k as u64) as f32 / 180.0).min(1.0);
+    if t < 1.0 {
+        BUSY.set(true);
+    }
+    (sc(8) as f32 * (1.0 - ease(t))).round() as i32
+}
+
 /// Folds or unfolds a group (a click on its heading), gliding unless animations are off.
 pub(super) fn toggle_fold(name: &str) {
     let from = fold_open(name);
