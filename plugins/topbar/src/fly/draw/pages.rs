@@ -802,6 +802,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let anim_now = now_ms();
     let shift = |rc: RECT, dx: i32, dy: i32| RECT { left: rc.left + dx, top: rc.top + dy, right: rc.right + dx, bottom: rc.bottom + dy };
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
+    // where a held tile or group would land: before APPS is locked, as finding it lays Start out again, and with the
+    // A-Z list under the pins or in a column that locks APPS too (on this thread: it waited for itself, for ever)
+    let sec_mark = sec_drag.and_then(|d| sec_target(w, d, d.cur.0, d.cur.1)).map(|(_, mark)| mark);
     let apps = APPS.lock().unwrap();
 
     // Single scrollable viewport clipped cleanly between search/banner and power footer.
@@ -1058,18 +1061,16 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         }
     }
 
-    if let Some(d) = sec_drag {
-        if let Some((_, mark)) = sec_target(w, d, d.cur.0, d.cur.1) {
-            let ac = rgb_of(pal().accent);
-            match mark {
-                SecMark::Bar { x, top, bottom } => {
-                    let rc = start_node_rect(x, top + 8, x, bottom - 8, sy);
-                    fill(dc, RECT { left: rc.left - sc(2), right: rc.left + sc(2).max(1), ..rc }, pal().accent, sc(2));
-                }
-                SecMark::Box { left, top, right, bottom } => {
-                    let rc = start_node_rect(left, top, right, bottom, sy);
-                    fill_outline_alpha(dc, inset(rc, sc(3)), 0x2600_0000 | ac, 0xCC00_0000 | ac, sc(2).max(1) as f32, sc(8));
-                }
+    if let Some(mark) = sec_mark {
+        let ac = rgb_of(pal().accent);
+        match mark {
+            SecMark::Bar { x, top, bottom } => {
+                let rc = start_node_rect(x, top + 8, x, bottom - 8, sy);
+                fill(dc, RECT { left: rc.left - sc(2), right: rc.left + sc(2).max(1), ..rc }, pal().accent, sc(2));
+            }
+            SecMark::Box { left, top, right, bottom } => {
+                let rc = start_node_rect(left, top, right, bottom, sy);
+                fill_outline_alpha(dc, inset(rc, sc(3)), 0x2600_0000 | ac, 0xCC00_0000 | ac, sc(2).max(1) as f32, sc(8));
             }
         }
     }

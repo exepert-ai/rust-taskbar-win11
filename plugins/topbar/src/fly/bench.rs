@@ -160,7 +160,8 @@ pub fn bench(what: &str, frames: usize, report: &str) {
 }
 
 /// Records `frames` frames of Start 33 ms apart on a set clock (saving one takes longer than that) into
-/// `<dir>\frame-NNN.png`: "lights" lets the RGB lighting run, "fold" folds the first open group and opens it again.
+/// `<dir>\frame-NNN.png`: "lights" lets the RGB lighting run, "fold" folds the first open group and opens it again,
+/// "drag" holds the first loose tile over the first group's heading.
 unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
     let mut it = spec.splitn(3, ';');
     let (Some(kind), Some(frames), Some(dir)) = (it.next(), it.next().and_then(|n| n.trim().parse::<usize>().ok()), it.next()) else {
@@ -171,6 +172,24 @@ unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
         crate::start_pins::StartItem::Group { name, .. } if !is_collapsed(name) => Some(name.clone()),
         _ => None,
     });
+    // "drag": the first loose tile held over the first group's heading, as a drag into a group (Start used to hang there)
+    if kind == "drag" {
+        let w = size(Kind::Start).0;
+        let layout = start_layout(w);
+        let tile = layout.nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { slot, src: crate::start_pins::AppRef::Loose(_), .. } => Some(slot),
+            _ => None,
+        });
+        let head = layout.nodes.iter().find_map(|n| match *n {
+            StartNode::GroupHeader { left, top, right, bottom, .. } => Some(((left + right) / 2, (top + bottom) / 2)),
+            _ => None,
+        });
+        if let (Some(slot), Some((lx, ly))) = (tile, head) {
+            let s = SCALE.get();
+            let at = ((lx as f32 * s) as i32, ((ly + list_y() - SCROLL_Y.get()) as f32 * s) as i32);
+            SEC_DRAG.set(Some(SecDrag { src: SecSrc::Tile(slot), down: at, cur: at, active: true }));
+        }
+    }
     let mut t = now_ms();
     for i in 0..frames {
         crate::anim::CLOCK.set(t);
@@ -187,6 +206,7 @@ unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
         t += 33;
     }
     crate::anim::CLOCK.set(0);
+    SEC_DRAG.set(None);
 }
 
 /// How often the frame clock ticks on this PC, against the compositor's own refresh rate.
