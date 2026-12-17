@@ -39,6 +39,7 @@ mod snip; // which capture hotkey the bar owns (pure: host-tested)
 mod shot;
 mod lang;
 mod settings;
+mod settings_search; // the search of Bar settings: pure, testable on the host
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
 mod pinmatch; // which pin a window belongs to: pure, testable on the host

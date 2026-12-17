@@ -5,7 +5,7 @@ use super::*;
 use std::rc::Rc;
 
 const CLASS: &str = "WinRustBarSettings"; // fg_covers() never takes it for a fullscreen app
-const SIDE_W: i32 = 248; // the section list, logical px, unless the user drags its edge (every English name fits)
+const SIDE_W: i32 = 248; // the section list, logical px, before the first paint measures its names (SIDE_FIT)
 const SIDE_MIN: i32 = 140; // narrowest list with names; dragging under RAIL_SNAP folds it to the rail
 const SIDE_MAX: i32 = 420;
 const RAIL_SNAP: i32 = 110;
@@ -16,6 +16,11 @@ const TOP: i32 = 76; // the first row under the section title
 const ROW: i32 = 44;
 const RAIL_W: i32 = 56; // the section list as icons only, on a narrow window
 const CONTENT_MAX: i32 = 960; // the rows' column never gets wider; a wide or full-screen window centres it
+// the edit control's messages (Win32::UI::Controls, a feature this crate does not otherwise need)
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
+const EM_REPLACESEL: u32 = 0x00C2;
+const EM_LIMITTEXT: u32 = 0x00C5;
 
 /// The width the user gave the section list (dragging its edge, live while they drag), or the default; RAIL_W: icons.
 fn want_side() -> i32 {
@@ -23,7 +28,7 @@ fn want_side() -> i32 {
         return w;
     }
     match crate::opt(Opt::SettingsSide) {
-        0 => SIDE_W,
+        0 => SIDE_FIT.get(),
         1 => RAIL_W,
         v => (v as i32).clamp(SIDE_MIN, SIDE_MAX),
     }
@@ -45,13 +50,18 @@ fn split_to(x: i32, cw: i32) -> i32 {
     if x < RAIL_SNAP { RAIL_W } else { x.clamp(SIDE_MIN, SIDE_MAX.min(cw - CONTENT_MIN).max(SIDE_MIN)) }
 }
 
-/// The SettingsSide value that keeps the width `w`.
-fn side_value(w: i32) -> u32 {
+/// The SettingsSide value that keeps the width `w`; 0 (no file) for the width that fits the names, `fit`.
+fn side_value(w: i32, fit: i32) -> u32 {
     match w {
         w if w <= RAIL_W => 1,
-        SIDE_W => 0,
+        w if w == fit => 0,
         w => w as u32,
     }
+}
+
+/// The list's usual width: its longest section name (`name_w` logical px) whole, with the icon and the air around it.
+fn side_fit(name_w: i32) -> i32 {
+    (name_w + 46 + 56).clamp(SIDE_MIN, SIDE_MAX) // room for the search's count beside it too
 }
 
 /// (left, right) of the rows' column, logical px, in a window `cw` wide with a section list `sw` wide.
@@ -90,6 +100,8 @@ enum Hit {
     Chip(usize, usize),
     Full, // the full-screen button at the top right
     Split, // the edge between the section list and the rows: drag it to resize the list
+    Search, // the search field (the box around the edit control)
+    Clear,  // the × that empties it
 }
 
 enum Kind {
@@ -99,6 +111,7 @@ enum Kind {
     Choice(Vec<String>, Option<usize>), // chips at the right end, the current one lit
     Action,
     Danger,
+    Tip, // found by the search only: how to do something outside this window
 }
 
 struct Row {
@@ -108,14 +121,21 @@ struct Row {
     swatch: Option<u32>,
     confirm: bool, // a second click does it ("click again")
     act: Rc<dyn Fn(usize)>, // the chip's index for a Choice, 0 otherwise
+    keys: String,               // more words the search finds the row by
+    marks: Vec<(usize, usize)>, // bytes of the label the search found, lit up
+    src: Option<(usize, usize)>, // a search result's section and its place there
 }
 
 impl Row {
     fn new(label: impl Into<String>, kind: Kind, act: impl Fn(usize) + 'static) -> Row {
-        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, act: Rc::new(act) }
+        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, act: Rc::new(act), keys: String::new(), marks: Vec::new(), src: None }
     }
     fn hint(mut self, h: impl Into<String>) -> Row {
         self.hint = h.into();
+        self
+    }
+    fn keys(mut self, k: &str) -> Row {
+        self.keys = k.to_string();
         self
     }
     fn swatch(mut self, c: u32) -> Row {
@@ -162,6 +182,16 @@ thread_local! {
     static FULL: Cell<Option<(WINDOWPLACEMENT, isize)>> = const { Cell::new(None) }; // full screen: where and how the window was
     static SPLIT: Cell<Option<i32>> = const { Cell::new(None) }; // the section list's width while its edge is dragged
     static SPLIT_DOWN: Cell<u32> = const { Cell::new(0) }; // when the edge was last pressed (a second press soon resets it)
+    static SIDE_FIT: Cell<i32> = const { Cell::new(SIDE_W) }; // the list's usual width, from its names in the current font
+    static QUERY: RefCell<String> = const { RefCell::new(String::new()) }; // what is typed into the search
+    static EDIT: Cell<HWND> = const { Cell::new(null_mut()) }; // the search's edit control
+    static EDIT_OLD: Cell<isize> = const { Cell::new(0) }; // its own window procedure, under ours
+    static EDIT_FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
+    static EDIT_BRUSH: Cell<(HBRUSH, u32)> = const { Cell::new((null_mut(), 0)) }; // its background, and in which colour
+    static EDIT_RC: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) }; // where it was put last
+    static COUNTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; // results in each section, at the last search
+    static REVEAL: Cell<bool> = const { Cell::new(false) }; // the next paint scrolls the focused row into view
+    static HEAD_DY: Cell<i32> = const { Cell::new(0) }; // how far the title and rows sit lower (the search above them)
 }
 
 fn title() -> &'static str {
@@ -593,6 +623,224 @@ unsafe fn rows(s: usize) -> Vec<Row> {
     }
 }
 
+/// What is typed into the search, trimmed; empty when nothing is.
+fn query() -> String {
+    QUERY.with_borrow(|q| q.trim().to_string())
+}
+
+fn searching() -> bool {
+    !query().is_empty()
+}
+
+fn placeholder() -> &'static str {
+    t!("Найти параметр", "Find a setting", ja: "設定を検索", pt: "Localizar uma configuração", zh: "查找设置", es: "Buscar una configuración", de: "Einstellung suchen", fr: "Rechercher un paramètre", tr: "Bir ayar bul", tw: "尋找設定", ko: "설정 찾기")
+}
+
+/// The rows on the right: the chosen section's, or what the search found in every section.
+unsafe fn shown_rows() -> Vec<Row> {
+    let q = query();
+    if q.is_empty() {
+        return rows(SEC.get());
+    }
+    let (v, counts) = search_rows(&q);
+    COUNTS.set(counts);
+    v
+}
+
+/// The rows of every section (and the tips) that `q` finds, live as they are in their section, under a caption naming
+/// where they are: the blocks (a section's rows under one caption) with the best match first, rows in their own order.
+/// Also how many each section has.
+unsafe fn search_rows(q: &str) -> (Vec<Row>, Vec<usize>) {
+    use settings_search as ss;
+    let words = ss::words(q);
+    let secs = sections();
+    let mut counts = vec![0; secs.len()];
+    let mut groups: Vec<(i32, usize, Vec<Row>)> = Vec::new();
+    let all = (0..secs.len()).map(|s| (s, rows(s))).chain(std::iter::once((secs.len(), tips())));
+    for (s, rs) in all {
+        let (sec_name, sec_sub) = secs.get(s).map_or((t!("Советы", "Tips", ja: "ヒント", pt: "Dicas", zh: "提示", es: "Consejos", de: "Tipps", fr: "Astuces"), ""), |x| (x.1, x.2));
+        let section = format!("{sec_name} {sec_sub}");
+        let mut caption = String::new();
+        let (mut best, mut out) = (0, Vec::new());
+        let block = |best: &mut i32, out: &mut Vec<Row>, groups: &mut Vec<(i32, usize, Vec<Row>)>| {
+            if !out.is_empty() {
+                groups.push((std::mem::take(best), s, std::mem::take(out)));
+            }
+        };
+        for (k, mut r) in rs.into_iter().enumerate() {
+            if let Kind::Head = r.kind {
+                block(&mut best, &mut out, &mut groups);
+                caption = r.label.clone();
+                continue;
+            }
+            let chips = match &r.kind {
+                Kind::Choice(o, _) => o.join(" "),
+                _ => String::new(),
+            };
+            let doc = ss::Doc { label: &r.label, chips: &chips, hint: &r.hint, caption: &caption, section: &section, keys: &r.keys };
+            let Some(found) = ss::score(&words, &doc) else { continue };
+            best = best.max(found.score);
+            if out.is_empty() {
+                out.push(head(&if caption.is_empty() { sec_name.to_string() } else { format!("{sec_name} › {caption}") }));
+            }
+            r.marks = found.marks;
+            r.src = Some((s, k));
+            out.push(r);
+            if let Some(c) = counts.get_mut(s) {
+                *c += 1;
+            }
+        }
+        block(&mut best, &mut out, &mut groups);
+    }
+    groups.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); // stable: equal blocks keep their order
+    (groups.into_iter().flat_map(|g| g.2).collect(), counts)
+}
+
+/// What the bar does outside this window, which only the search shows.
+fn tips() -> Vec<Row> {
+    let tip = |label: &str, how: &str, keys: &str| Row::new(label, Kind::Tip, |_| {}).hint(how).keys(keys);
+    vec![
+        tip(t!("Размер Пуска", "Resize Start"), t!("Потяните край или угол Пуска, который не у панели; Ctrl+стрелки меняют его по шагу", "Drag an edge or corner of Start away from the bar; Ctrl+arrows step it"), "size width height bigger smaller edge corner drag columns"),
+        tip(t!("Размер плитки", "Resize a tile"), t!("Правый щелчок по ней в Пуске → Размер: мелкая, средняя, широкая или крупная", "Right-click it in Start → Resize: Small, Medium, Wide or Large"), "tile size small medium wide large"),
+        tip(t!("Свернуть группу", "Fold a group"), t!("Щелчок по её заголовку в Пуске; правый щелчок по заголовку сворачивает или разворачивает все", "Click its heading in Start; right-click a heading to fold or unfold them all"), "collapse expand group heading section"),
+        tip(t!("Переименовать плитку", "Rename a tile"), t!("Правый щелчок по ней в Пуске → Переименовать", "Right-click it in Start → Rename"), "name label title"),
+        tip(t!("Переставить в Пуске", "Rearrange Start"), t!("Перетащите плитки и целые группы, куда нужно", "Drag tiles and whole groups to where you want them"), "move order drop reorder group tile"),
+        tip(t!("Добавить приложение в Пуск", "Add an app to Start"), t!("Перетащите его из папки или с рабочего стола на Пуск", "Drag it from a folder or the desktop onto Start"), "pin add app shortcut drop file"),
+        tip(t!("Во весь экран", "Full screen"), t!("F11 или кнопка вверху справа; Esc возвращает", "F11 or the button at the top right; Esc goes back"), "maximize fullscreen window big"),
+        tip(t!("Ширина списка разделов", "Resize this list"), t!("Потяните край между разделами и параметрами; двойной щелчок возвращает", "Drag the edge between the sections and the rows; a double-click puts it back"), "sidebar width sections narrow wide"),
+    ]
+}
+
+/// The search field, logical (left, top, right, bottom): at the top of the section list, or above the page title while
+/// the list is only icons.
+fn field_rect(lw: i32, sw: i32) -> (i32, i32, i32, i32) {
+    if sw <= RAIL_W {
+        let (l, r) = column(lw, sw);
+        (l, 14, r - 44, 50)
+    } else {
+        (10, 12, sw - 10, 48)
+    }
+}
+
+/// Puts the keyboard in the search, its text selected (Ctrl+F, F3, a click on the field).
+unsafe fn focus_search(h: HWND) {
+    let e = EDIT.get();
+    if !e.is_null() {
+        SetFocus(e);
+        SendMessageW(e, EM_SETSEL, 0, -1);
+    }
+    InvalidateRect(h, null(), 0);
+}
+
+/// Empties the search (the edit control tells us, and the section comes back).
+unsafe fn clear_search() {
+    let e = EDIT.get();
+    if e.is_null() {
+        QUERY.set(String::new());
+    } else {
+        SetWindowTextW(e, wide("").as_ptr());
+    }
+}
+
+/// From the search to the first row it found (Down or Enter in the field).
+unsafe fn leave_search(h: HWND) {
+    SetFocus(h);
+    let live: Vec<bool> = shown_rows().iter().map(Row::live).collect();
+    IN_SIDE.set(false);
+    KEYS.set(true);
+    FOCUS.set(step(&live, None, true));
+    REVEAL.set(true);
+    InvalidateRect(h, null(), 0);
+}
+
+/// Deletes the word before the caret (Ctrl+Backspace), or the selection.
+unsafe fn delete_word(e: HWND) {
+    let (mut a, mut b) = (0u32, 0u32);
+    SendMessageW(e, EM_GETSEL, &mut a as *mut u32 as WPARAM, &mut b as *mut u32 as LPARAM);
+    if a == b {
+        let n = GetWindowTextLengthW(e).max(0) as usize;
+        let mut buf = vec![0u16; n + 1];
+        GetWindowTextW(e, buf.as_mut_ptr(), n as i32 + 1);
+        let t = &buf[..n];
+        let mut i = (a as usize).min(n);
+        while i > 0 && t[i - 1] == b' ' as u16 {
+            i -= 1;
+        }
+        while i > 0 && t[i - 1] != b' ' as u16 {
+            i -= 1;
+        }
+        SendMessageW(e, EM_SETSEL, i, b as LPARAM);
+    }
+    SendMessageW(e, EM_REPLACESEL, 1, wide("").as_ptr() as LPARAM);
+}
+
+/// The search's edit control, under our window procedure: the keys that leave it, Ctrl+A and Ctrl+Backspace, and the
+/// placeholder while it is empty.
+unsafe extern "system" fn edit_proc(e: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(EDIT_OLD.get());
+    let parent = GetParent(e);
+    match msg {
+        WM_KEYDOWN => {
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            match wp as u16 {
+                VK_DOWN | VK_RETURN => {
+                    leave_search(parent);
+                    return 0;
+                }
+                VK_TAB => {
+                    SetFocus(parent);
+                    IN_SIDE.set(true);
+                    KEYS.set(true);
+                    InvalidateRect(parent, null(), 0);
+                    return 0;
+                }
+                VK_ESCAPE => {
+                    if GetWindowTextLengthW(e) > 0 {
+                        SetWindowTextW(e, wide("").as_ptr());
+                    } else {
+                        SetFocus(parent);
+                    }
+                    return 0;
+                }
+                VK_F11 => {
+                    SendMessageW(parent, WM_KEYDOWN, wp, lp);
+                    return 0;
+                }
+                0x41 if ctrl => {
+                    SendMessageW(e, EM_SETSEL, 0, -1);
+                    return 0;
+                }
+                VK_BACK if ctrl => {
+                    delete_word(e);
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_CHAR if matches!(wp, 1 | 9 | 13 | 27 | 127) => return 0, // handled on the key: no beep, no box character
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            InvalidateRect(parent, null(), 0); // the field's ring
+        }
+        WM_PAINT => {
+            let r = CallWindowProcW(old, e, msg, wp, lp);
+            if GetWindowTextLengthW(e) == 0 {
+                let dc = GetDC(e);
+                let of = SelectObject(dc, EDIT_FONT.get());
+                SetBkMode(dc, TRANSPARENT as i32);
+                let mut rc: RECT = zeroed();
+                GetClientRect(e, &mut rc);
+                rc.left += 2;
+                text(dc, placeholder(), rc, pal().dim, DT_LEFT);
+                SelectObject(dc, of);
+                ReleaseDC(e, dc);
+            }
+            return r;
+        }
+        _ => {}
+    }
+    CallWindowProcW(old, e, msg, wp, lp)
+}
+
 /// One colour of the look, from the Windows colour dialog.
 unsafe fn pick_color(i: usize, now: u32) {
     if let Some(c) = ask_color(WIN.get(), now) {
@@ -696,12 +944,23 @@ pub(crate) unsafe fn bar_settings() {
     GetMonitorInfoW(MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let a = mi.rcWork;
     let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
-    SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None);
-    let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
+    SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None); QUERY.set(String::new());
+    let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
     if h.is_null() {
         return;
     }
     WIN.set(h);
+    // the search: a real edit control (screen readers, IME, clipboard, undo), placed by paint() inside its drawn box
+    let font = CreateFontW(-sc(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
+    EDIT_FONT.set(font);
+    let e = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, h, null_mut(), hi, null());
+    if !e.is_null() {
+        SendMessageW(e, WM_SETFONT, font as WPARAM, 0);
+        SendMessageW(e, EM_LIMITTEXT, 80, 0);
+        EDIT_OLD.set(SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as *const () as isize));
+        EDIT_RC.set((0, 0, 0, 0));
+        EDIT.set(e);
+    }
     frame(h);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
@@ -741,7 +1000,7 @@ unsafe fn goto(h: HWND, s: usize) {
 
 /// Runs row `i` (chip `opt` of a row of choices; a click beside the chips only puts the focus there) and shows the result.
 unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
-    let Some(r) = rows(SEC.get()).into_iter().nth(i).filter(Row::live) else { return };
+    let Some(r) = shown_rows().into_iter().nth(i).filter(Row::live) else { return };
     let armed = ARMED.replace(false);
     if r.confirm && !armed {
         ARMED.set(true);
@@ -757,24 +1016,42 @@ unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
 }
 
 unsafe fn key(h: HWND, vk: u16) {
-    let rs = rows(SEC.get());
+    let rs = shown_rows();
     let live: Vec<bool> = rs.iter().map(Row::live).collect();
     let n = sections().len();
     FOCUS.set(FOCUS.get().filter(|&i| i < live.len())); // a deleted template took its row away
     KEYS.set(true);
     match vk {
         VK_ESCAPE if FULL.get().is_some() => toggle_full(h), // Esc leaves full screen first
+        VK_ESCAPE if searching() => clear_search(),    // then empties the search
+        VK_F3 => {
+            focus_search(h);
+            return;
+        }
+        0x46 /* F */ if GetKeyState(VK_CONTROL as i32) < 0 => {
+            focus_search(h);
+            return;
+        }
+        VK_UP if !IN_SIDE.get() && searching() && FOCUS.get().is_some() && FOCUS.get() == step(&live, None, true) => {
+            focus_search(h); // Up from the first result goes back to the search
+            return;
+        }
         VK_ESCAPE => {
             DestroyWindow(h);
             return;
         }
         VK_F11 => toggle_full(h),
-        VK_TAB => IN_SIDE.set(!IN_SIDE.get()),
+        // Tab: the section list → the rows → the search → the list
+        VK_TAB if !IN_SIDE.get() => {
+            focus_search(h);
+            return;
+        }
+        VK_TAB => IN_SIDE.set(false),
         VK_LEFT | VK_RIGHT if IN_SIDE.get() && GetKeyState(VK_CONTROL as i32) < 0 => {
             let lw = (client_w(h) as f32 / SCALE.get()) as i32;
             let now = side_w(lw);
             let to = if vk == VK_RIGHT { if now <= RAIL_W { SIDE_MIN } else { split_to(now + 20, lw) } } else { split_to(now - 20, lw).min(if now <= SIDE_MIN { RAIL_W } else { SIDE_MAX }) };
-            crate::set_opt(Opt::SettingsSide, side_value(to));
+            crate::set_opt(Opt::SettingsSide, side_value(to, SIDE_FIT.get()));
         }
         VK_UP | VK_DOWN if IN_SIDE.get() => goto(h, if vk == VK_UP { SEC.get().saturating_sub(1) } else { (SEC.get() + 1).min(n - 1) }),
         VK_RIGHT | VK_RETURN if IN_SIDE.get() => IN_SIDE.set(false),
@@ -808,7 +1085,7 @@ unsafe fn key(h: HWND, vk: u16) {
         FOCUS.set(FOCUS.get().or_else(|| step(&live, None, true)));
         if let Some(i) = FOCUS.get() {
             let row = TOPS.with_borrow(|t| t.get(i).copied()).unwrap_or((ROW * i as i32, ROW));
-            SCROLL.set(keep_visible(SCROLL.get(), row, content_h(h)));
+            SCROLL.set(keep_visible(SCROLL.get(), row, content_h(h) - HEAD_DY.get()));
         }
     }
     InvalidateRect(h, null(), 0);
@@ -851,19 +1128,31 @@ unsafe fn paint(h: HWND) {
     };
     let mut hits = Vec::new();
     let lw = (cw as f32 / SCALE.get()) as i32; // the window's width in logical px
+    let secs = sections();
+    let longest = secs.iter().map(|s| text_size(dc, f_body, s.1).0).max().unwrap_or(0);
+    SIDE_FIT.set(side_fit((longest as f32 / SCALE.get()).ceil() as i32));
     let sw = side_w(lw);
     let rail = sw <= RAIL_W;
     let mut tip: Option<(RECT, &str)> = None; // a name the list cannot show whole, beside the hovered section
+    let q = query();
+    let rs = shown_rows();
+    let counts = COUNTS.with_borrow(|c| c.clone());
+    let found = rs.iter().filter(|r| r.live()).count();
+    let dy = if rail { 46 } else { 0 }; // the search above the title while the list is only icons
+    HEAD_DY.set(dy);
+    let nav_top = if rail { NAV_TOP } else { NAV_TOP + 46 };
     fill(dc, cr, p.bg, 0);
     winrust_common::style::backdrop(dc, RECT { left: sc(sw), ..cr }, SCALE.get());
     fill(dc, RECT { right: sc(sw), ..cr }, side, 0);
     fill(dc, RECT { left: sc(sw), right: sc(sw) + 1, ..cr }, line, 0);
 
     // the section list
-    let secs = sections();
     for (i, (glyph, name, _)) in secs.iter().enumerate() {
-        let r = RECT { left: sc(if rail { 6 } else { 10 }), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(sw - if rail { 6 } else { 10 }), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
-        let sel = i == SEC.get();
+        let r = RECT { left: sc(if rail { 6 } else { 10 }), top: sc(nav_top + NAV_H * i as i32), right: sc(sw - if rail { 6 } else { 10 }), bottom: sc(nav_top + NAV_H * (i as i32 + 1) - 2) };
+        let sel = q.is_empty() && i == SEC.get();
+        // while searching: how many it found there (none: the section dims)
+        let n_found = (!q.is_empty()).then(|| counts.get(i).copied().unwrap_or(0));
+        let none = n_found == Some(0);
         if sel || hov == Some(Hit::Side(i)) {
             fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, rr(16));
         }
@@ -876,10 +1165,25 @@ unsafe fn paint(h: HWND) {
         SelectObject(dc, f_glyph);
         // a narrow window keeps only the icons; the section's name is still the title on the right
         let g = if rail { r } else { RECT { left: r.left + sc(12), right: r.left + sc(36), ..r } };
-        text(dc, glyph, g, if sel { p.accent } else { p.dim }, DT_CENTER);
+        text(dc, glyph, g, if sel { p.accent } else if none { mix(p.dim, side, 0.5) } else { p.dim }, DT_CENTER);
+        let mut name_r = RECT { left: r.left + sc(46), ..r };
+        if let Some(n) = n_found.filter(|&n| n > 0) {
+            if rail {
+                fill(dc, RECT { left: r.right - sc(14), top: r.top + sc(7), right: r.right - sc(7), bottom: r.top + sc(14) }, p.accent, sc(7));
+            } else {
+                let t = n.to_string();
+                let bw = text_size(dc, f_small, &t).0 + sc(14);
+                let cy = (r.top + r.bottom) / 2;
+                let b = RECT { left: r.right - sc(8) - bw, top: cy - sc(10), right: r.right - sc(8), bottom: cy + sc(10) };
+                fill(dc, b, mix(side, p.accent, 0.3), sc(10));
+                SelectObject(dc, f_small);
+                text(dc, &t, b, p.text, DT_CENTER);
+                name_r.right = b.left - sc(6);
+            }
+        }
         SelectObject(dc, f_body);
         if !rail {
-            text(dc, name, RECT { left: r.left + sc(46), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
+            text(dc, name, name_r, if sel { p.text } else if none { mix(p.dim, side, 0.4) } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
         }
         if hov == Some(Hit::Side(i)) && SPLIT.get().is_none() && (rail || text_size(dc, f_body, name).0 > r.right - r.left - sc(52)) {
             tip = Some((r, name));
@@ -898,7 +1202,42 @@ unsafe fn paint(h: HWND) {
         let (l, r) = column(lw, sw);
         (sc(l), sc(r))
     };
-    let (_, name, sub) = secs[SEC.get().min(secs.len() - 1)];
+    // the search field: a box drawn here with the edit control inside it
+    let (fl, ft, fr_, fb_) = field_rect(lw, sw);
+    let fr = RECT { left: sc(fl), top: sc(ft), right: sc(fr_), bottom: sc(fb_) };
+    let edit = EDIT.get();
+    let in_field = !edit.is_null() && GetFocus() == edit;
+    fill(dc, fr, if in_field { p.accent } else if hov == Some(Hit::Search) { mix(line, p.text, 0.15) } else { line }, rr(12));
+    let ring_w = if in_field { sc(2) } else { 1 };
+    fill(dc, RECT { left: fr.left + ring_w, top: fr.top + ring_w, right: fr.right - ring_w, bottom: fr.bottom - ring_w }, card, rr(12) - ring_w);
+    SelectObject(dc, f_glyph);
+    text(dc, "\u{E721}", RECT { left: fr.left + sc(8), right: fr.left + sc(32), ..fr }, if in_field { p.accent } else { p.dim }, DT_CENTER);
+    hits.push((fr, Hit::Search));
+    let mut clear_w = 0;
+    if !q.is_empty() {
+        let cb = RECT { left: fr.right - sc(32), top: fr.top + sc(5), right: fr.right - sc(6), bottom: fr.bottom - sc(5) };
+        if hov == Some(Hit::Clear) {
+            fill(dc, cb, mix(card, p.text, 0.1), rr(8));
+        }
+        text(dc, "\u{E711}", cb, if hov == Some(Hit::Clear) { p.text } else { p.dim }, DT_CENTER);
+        hits.push((cb, Hit::Clear));
+        clear_w = sc(30);
+    }
+    if !edit.is_null() {
+        let eh = sc(20);
+        let et = (fr.top + fr.bottom - eh) / 2;
+        let want = (fr.left + sc(36), et, (fr.right - sc(10) - clear_w - fr.left - sc(36)).max(sc(20)), eh);
+        if EDIT_RC.replace(want) != want {
+            SetWindowPos(edit, null_mut(), want.0, want.1, want.2, want.3, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    let (name, sub): (&str, String) = if q.is_empty() {
+        let (_, n, s) = secs[SEC.get().min(secs.len() - 1)];
+        (n, s.to_string())
+    } else {
+        let sub = if found == 0 { String::new() } else if found == 1 { tf!("Найдена 1 настройка по запросу «{}»", "1 setting matches “{}”", q) } else { tf!("Найдено настроек: {} по запросу «{}»", "{} settings match “{}”", found, q) };
+        (t!("Результаты поиска", "Search results", ja: "検索結果", pt: "Resultados da pesquisa", zh: "搜索结果", es: "Resultados de la búsqueda", de: "Suchergebnisse", fr: "Résultats de la recherche"), sub)
+    };
     // full screen, at the top right of the column
     let full = FULL.get().is_some();
     let fb = RECT { left: crt - sc(36), top: sc(14), right: crt, bottom: sc(46) };
@@ -909,10 +1248,15 @@ unsafe fn paint(h: HWND) {
     text(dc, if full { "\u{E73F}" } else { "\u{E740}" }, fb, if hov == Some(Hit::Full) { p.text } else { p.dim }, DT_CENTER);
     hits.push((fb, Hit::Full));
     SelectObject(dc, f_title);
-    text(dc, name, RECT { left: cl, top: sc(14), right: fb.left - sc(8), bottom: sc(48) }, p.text, DT_LEFT);
+    text(dc, name, RECT { left: cl, top: sc(14 + dy), right: if rail { crt } else { fb.left - sc(8) }, bottom: sc(48 + dy) }, p.text, DT_LEFT);
     SelectObject(dc, f_small);
-    text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
-    let rs = rows(SEC.get());
+    text(dc, &sub, RECT { left: cl, top: sc(46 + dy), right: crt, bottom: sc(66 + dy) }, p.dim, DT_LEFT);
+    if !q.is_empty() && found == 0 {
+        SelectObject(dc, f_body);
+        text(dc, &tf!("Нет настроек по запросу «{}»", "No settings match “{}”", q), RECT { left: cl, top: sc(TOP + dy + 24), right: crt, bottom: sc(TOP + dy + 50) }, p.text, DT_CENTER);
+        SelectObject(dc, f_small);
+        text(dc, t!("Попробуйте другое слово или выберите раздел слева", "Try another word, or pick a section on the left"), RECT { left: cl, top: sc(TOP + dy + 50), right: crt, bottom: sc(TOP + dy + 72) }, p.dim, DT_CENTER);
+    }
     // a row of choices that does not fit on one line gets its chips on a second one
     let chips_w = |opts: &[String]| -> i32 {
         opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).sum::<i32>() + sc(4) * (opts.len() as i32 - 1).max(0)
@@ -925,16 +1269,24 @@ unsafe fn paint(h: HWND) {
                 let label = text_size(dc, f_body, &r.label).0 + if r.swatch.is_some() { sc(30) } else { 0 };
                 if wraps(logical(label), logical(chips_w(opts)), logical(crt - cl)) { 2 * ROW } else { ROW }
             }
+            Kind::Tip => ROW + 14, // its how-to on a second line
             _ => ROW,
         })
         .collect();
     let row_tops = tops(&heights);
-    let scroll = SCROLL.get().min(max_scroll(&row_tops, logical(ch)));
+    let view_h = logical(ch) - dy;
+    let mut scroll = SCROLL.get();
+    if REVEAL.take() {
+        if let Some(&r) = FOCUS.get().and_then(|i| row_tops.get(i)) {
+            scroll = keep_visible(scroll, r, view_h);
+        }
+    }
+    let scroll = scroll.min(max_scroll(&row_tops, view_h));
     SCROLL.set(scroll);
     let saved = SaveDC(dc);
-    IntersectClipRect(dc, sc(sw) + 1, sc(TOP - 8), cw, ch);
+    IntersectClipRect(dc, sc(sw) + 1, sc(TOP + dy - 8), cw, ch);
     let end = row_tops.last().map_or(0, |&(t, rh)| t + rh);
-    let y_of = |i: usize| sc(TOP + row_tops.get(i).map_or(end, |r| r.0) - scroll);
+    let y_of = |i: usize| sc(TOP + dy + row_tops.get(i).map_or(end, |r| r.0) - scroll);
     // one card behind each run of rows between captions
     let mut i = 0;
     while i < rs.len() {
@@ -973,7 +1325,8 @@ unsafe fn paint(h: HWND) {
         }
         let (mut lx, mut rx) = (rc.left + sc(16), rc.right - sc(16));
         let tall = heights[i] > ROW;
-        let lr = if tall { RECT { bottom: rc.top + sc(ROW), ..rc } } else { rc }; // the label's line
+        let is_tip = matches!(r.kind, Kind::Tip);
+        let lr = if is_tip { RECT { top: rc.top + sc(4), bottom: rc.top + sc(32), ..rc } } else if tall { RECT { bottom: rc.top + sc(ROW), ..rc } } else { rc }; // the label's line
         let cy = (lr.top + lr.bottom) / 2;
         hits.push((rc, Hit::Row(i))); // first: hit() takes the last match, so the chips below win over their row
         if let Some(c) = r.swatch {
@@ -1029,18 +1382,38 @@ unsafe fn paint(h: HWND) {
                 rx -= sc(26);
             }
             Kind::Danger => label_c = i18n::style::BAD,
+            Kind::Tip => {
+                SelectObject(dc, f_glyph);
+                text(dc, "\u{E82F}", RECT { left: rx - sc(20), right: rx, ..lr }, p.dim, DT_RIGHT); // a light bulb
+                rx -= sc(30);
+            }
             Kind::Head => {}
         }
         let hint = if r.confirm && ARMED.get() { t!("Нажмите ещё раз, чтобы подтвердить", "Click again to confirm", ja: "もう一度クリックして確定", pt: "Clique de novo para confirmar", zh: "再次点击以确认", es: "Haz clic otra vez para confirmar", de: "Zum Bestätigen erneut klicken", fr: "Cliquez à nouveau pour confirmer", tr: "Onaylamak için tekrar tıkla", tw: "再按一下以確認", ko: "한 번 더 눌러 확인") } else { r.hint.as_str() };
         let mut hint_w = 0;
-        if !hint.is_empty() {
+        if is_tip {
+            SelectObject(dc, f_small);
+            text(dc, hint, RECT { left: lx, top: rc.top + sc(28), right: rx, bottom: rc.bottom - sc(8) }, p.dim, DT_LEFT);
+        } else if !hint.is_empty() {
             SelectObject(dc, f_small);
             hint_w = text_size(dc, f_small, hint).0.min((rx - lx) / 2);
             text(dc, hint, RECT { left: rx - hint_w, right: rx, ..lr }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
             hint_w += sc(12);
         }
+        // what the search found in the label, lit up behind its letters
+        let lab = RECT { left: lx, right: rx - hint_w, ..lr };
+        let lcy = (lr.top + lr.bottom) / 2;
+        for &(a, b) in &r.marks {
+            if a < b && b <= r.label.len() && r.label.is_char_boundary(a) && r.label.is_char_boundary(b) {
+                let x0 = lx + text_size(dc, f_body, &r.label[..a]).0;
+                let x1 = (lx + text_size(dc, f_body, &r.label[..b]).0).min(lab.right);
+                if x0 < x1 {
+                    fill(dc, RECT { left: x0 - sc(2), top: lcy - sc(11), right: x1 + sc(2), bottom: lcy + sc(11) }, mix(card, p.accent, 0.32), sc(5));
+                }
+            }
+        }
         SelectObject(dc, f_body);
-        text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..lr }, label_c, DT_LEFT);
+        text(dc, &r.label, lab, label_c, DT_LEFT);
     }
     RestoreDC(dc, saved);
     TOPS.set(row_tops);
@@ -1053,8 +1426,8 @@ unsafe fn paint(h: HWND) {
         fill(dc, RECT { left: b.left + 1, top: b.top + 1, right: b.right - 1, bottom: b.bottom - 1 }, mix(card, p.text, 0.08), rr(10));
         text(dc, name, b, p.text, DT_CENTER);
     }
-    let top = sc(TOP - 8); // rows scrolled under the title take no clicks
-    hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Full | Hit::Split) || r.bottom > top);
+    let top = sc(TOP + dy - 8); // rows scrolled under the title take no clicks
+    hits.retain(|(r, h)| matches!(h, Hit::Side(_) | Hit::Full | Hit::Split | Hit::Search | Hit::Clear) || r.bottom > top);
     HITS.set(hits);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
@@ -1087,6 +1460,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
                 return 1;
             }
+            if hit(pt.x, pt.y) == Some(Hit::Search) {
+                SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                return 1;
+            }
             return DefWindowProcW(h, msg, wp, lp);
         }
         WM_MOUSEMOVE if SPLIT.get().is_some() => {
@@ -1098,14 +1475,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_LBUTTONUP if SPLIT.get().is_some() => {
             if let Some(w) = SPLIT.take() {
-                crate::set_opt(Opt::SettingsSide, side_value(w));
+                crate::set_opt(Opt::SettingsSide, side_value(w, SIDE_FIT.get()));
             }
             ReleaseCapture();
             InvalidateRect(h, null(), 0);
         }
         WM_CAPTURECHANGED => {
             if let Some(w) = SPLIT.take() {
-                crate::set_opt(Opt::SettingsSide, side_value(w));
+                crate::set_opt(Opt::SettingsSide, side_value(w, SIDE_FIT.get()));
                 InvalidateRect(h, null(), 0);
             }
         }
@@ -1124,10 +1501,29 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_LBUTTONDOWN => {
             KEYS.set(false);
-            match hit(x, y) {
+            let at = hit(x, y);
+            if !matches!(at, Some(Hit::Search | Hit::Clear)) {
+                SetFocus(h); // out of the search: the keys work the list and rows again
+            }
+            match at {
+                Some(Hit::Search) => focus_search(h),
+                Some(Hit::Clear) => {
+                    clear_search();
+                    SetFocus(EDIT.get());
+                }
                 Some(Hit::Side(s)) => {
-                    IN_SIDE.set(true);
+                    // while searching: the section opens on its first result
+                    let first = if searching() { shown_rows().iter().find_map(|r| r.src.filter(|src| src.0 == s).map(|src| src.1)) } else { None };
+                    if searching() {
+                        clear_search();
+                    }
+                    IN_SIDE.set(first.is_none());
                     goto(h, s);
+                    if let Some(k) = first {
+                        FOCUS.set(Some(k));
+                        KEYS.set(true);
+                        REVEAL.set(true);
+                    }
                 }
                 Some(Hit::Row(i)) => {
                     IN_SIDE.set(false); FOCUS.set(Some(i));
@@ -1161,8 +1557,49 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             InvalidateRect(h, null(), 0);
         }
         WM_KEYDOWN => key(h, wp as u16),
+        // typing anywhere goes into the search
+        WM_CHAR if wp > 32 && wp != 127 && !EDIT.get().is_null() && !(GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0) => {
+            let e = EDIT.get();
+            SetFocus(e);
+            let n = GetWindowTextLengthW(e).max(0) as usize;
+            SendMessageW(e, EM_SETSEL, n, n as LPARAM);
+            SendMessageW(e, WM_CHAR, wp, lp);
+        }
+        WM_COMMAND if lp as HWND == EDIT.get() && !EDIT.get().is_null() && (wp >> 16) as u32 == EN_CHANGE => {
+            let e = EDIT.get();
+            let n = GetWindowTextLengthW(e).max(0) as usize;
+            let mut buf = vec![0u16; n + 1];
+            GetWindowTextW(e, buf.as_mut_ptr(), n as i32 + 1);
+            QUERY.set(String::from_utf16_lossy(&buf[..n]));
+            SCROLL.set(0); FOCUS.set(None); ARMED.set(false); HOVER.set(None);
+            InvalidateRect(e, null(), 1); // the placeholder goes or comes back whole
+            InvalidateRect(h, null(), 0);
+        }
+        WM_CTLCOLOREDIT if lp as HWND == EDIT.get() && !EDIT.get().is_null() => {
+            let dc = wp as HDC;
+            let bg = card();
+            SetTextColor(dc, pal().text);
+            SetBkColor(dc, bg);
+            let (b, c) = EDIT_BRUSH.get();
+            if !b.is_null() && c == bg {
+                return b as LRESULT;
+            }
+            if !b.is_null() {
+                DeleteObject(b);
+            }
+            let nb = CreateSolidBrush(bg);
+            EDIT_BRUSH.set((nb, bg));
+            return nb as LRESULT;
+        }
         WM_DESTROY => {
             WIN.set(null_mut());
+            EDIT.set(null_mut());
+            QUERY.set(String::new());
+            DeleteObject(EDIT_FONT.replace(null_mut()));
+            let (b, _) = EDIT_BRUSH.replace((null_mut(), 0));
+            if !b.is_null() {
+                DeleteObject(b);
+            }
             FULL.set(None);
             HITS.set(Vec::new());
         }
@@ -1243,6 +1680,20 @@ mod tests {
     }
 
     #[test]
+    fn the_search_finds_rows_in_every_section_under_where_they_are() {
+        let (v, counts) = unsafe { search_rows("Esc") };
+        assert!(v.iter().any(|r| r.live() && r.src.is_some()), "something is found");
+        assert!(v.first().is_some_and(|r| !r.live()), "results start with a caption");
+        // a tip is found, and only by the search
+        let (v, _) = unsafe { search_rows("Full screen") };
+        assert!(v.iter().any(|r| matches!(r.kind, Kind::Tip)));
+        assert!((0..sections().len()).all(|s| unsafe { rows(s) }.iter().all(|r| !matches!(r.kind, Kind::Tip))));
+        assert_eq!(counts.len(), sections().len());
+        let (v, counts) = unsafe { search_rows("qqqzzz") };
+        assert!(v.is_empty() && counts.iter().all(|&c| c == 0));
+    }
+
+    #[test]
     fn the_section_list_resizes_and_folds() {
         assert_eq!(side_for(1200, 320), 320, "the user's width");
         assert_eq!(side_for(1200, RAIL_W), RAIL_W, "folded by the user");
@@ -1252,8 +1703,10 @@ mod tests {
         assert_eq!(split_to(300, 1200), 300);
         assert_eq!(split_to(900, 1200), SIDE_MAX);
         assert_eq!(split_to(400, 800), 800 - CONTENT_MIN, "never leaves the rows less than CONTENT_MIN");
-        assert_eq!(side_value(RAIL_W), 1);
-        assert_eq!(side_value(SIDE_W), 0, "the default writes no file");
-        assert_eq!(side_value(300), 300);
+        assert_eq!(side_value(RAIL_W, 250), 1);
+        assert_eq!(side_value(250, 250), 0, "the usual width writes no file");
+        assert_eq!(side_value(300, 250), 300);
+        assert_eq!(side_fit(160), 262, "the longest name whole, with its icon and a count");
+        assert_eq!(side_fit(900), SIDE_MAX);
     }
 }
