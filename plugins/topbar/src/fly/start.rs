@@ -1381,7 +1381,9 @@ pub fn load_apps() {
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     let store_times = store_install_times();
-    for (name, id) in apps_folder() {
+    // a benchmark for screenshots (TOPBAR_BENCH_DEMO) lists only the demo's shortcuts, none of this PC's apps
+    let shell_apps = if std::env::var_os("TOPBAR_BENCH_DEMO").is_some() { Vec::new() } else { apps_folder() };
+    for (name, id) in shell_apps {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
             let mut entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);

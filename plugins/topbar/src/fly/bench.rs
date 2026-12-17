@@ -1,6 +1,8 @@
 //! topbar: `topbar --bench start [frames] [report]` draws Start off screen with the user's own pins, sizes and folds,
 //! folding a group and moving the hover now and then, and writes how long the frames took, part by part. It never
 //! touches the running bar or the user's files. Paint code marks its parts with `lap()`, which does nothing outside it.
+//! For screenshots: with APPDATA, ProgramData and USERNAME pointed at a demo folder and TOPBAR_BENCH_DEMO=1 it draws
+//! that demo's Start and none of this PC's apps (scripts/readme-shots.ps1).
 
 use super::*;
 use std::time::{Duration, Instant};
@@ -87,6 +89,10 @@ pub fn bench(what: &str, frames: usize, report: &str) {
             std::thread::sleep(Duration::from_millis(120));
             quiet = if drain_ready_icons() { 0 } else { quiet + 1 };
         }
+        // TOPBAR_BENCH_CLIP="lights|fold;<frames>;<dir>": frames 33 ms apart, as PNGs to animate (README screenshots)
+        if let Ok(spec) = std::env::var("TOPBAR_BENCH_CLIP") {
+            record_clip(&spec, mem, bmp, cr);
+        }
         // the frames: a group folds or unfolds every 40, the hover moves every 7
         let groups: Vec<String> = PIN_LAYOUT.lock().unwrap().items.iter().filter_map(|it| if let crate::start_pins::StartItem::Group { name, .. } = it { Some(name.clone()) } else { None }).collect();
         let layout = start_layout(w);
@@ -151,6 +157,36 @@ pub fn bench(what: &str, frames: usize, report: &str) {
         DeleteDC(mem);
         ReleaseDC(null_mut(), screen);
     }
+}
+
+/// Records `frames` frames of Start 33 ms apart on a set clock (saving one takes longer than that) into
+/// `<dir>\frame-NNN.png`: "lights" lets the RGB lighting run, "fold" folds the first open group and opens it again.
+unsafe fn record_clip(spec: &str, mem: HDC, bmp: HBITMAP, cr: RECT) {
+    let mut it = spec.splitn(3, ';');
+    let (Some(kind), Some(frames), Some(dir)) = (it.next(), it.next().and_then(|n| n.trim().parse::<usize>().ok()), it.next()) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let group = PIN_LAYOUT.lock().unwrap().items.iter().find_map(|it| match it {
+        crate::start_pins::StartItem::Group { name, .. } if !is_collapsed(name) => Some(name.clone()),
+        _ => None,
+    });
+    let mut t = now_ms();
+    for i in 0..frames {
+        crate::anim::CLOCK.set(t);
+        if let (Some(g), "fold") = (&group, kind) {
+            if i == frames / 6 || i == frames * 4 / 6 {
+                toggle_fold(g);
+            }
+        }
+        render(mem, cr, Kind::Start);
+        if kind == "lights" {
+            light_into(mem);
+        }
+        save_png(mem, bmp, cr, &format!("{dir}\\frame-{i:03}.png"));
+        t += 33;
+    }
+    crate::anim::CLOCK.set(0);
 }
 
 /// How often the frame clock ticks on this PC, against the compositor's own refresh rate.

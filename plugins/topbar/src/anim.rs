@@ -26,9 +26,19 @@ pub(super) fn ease_out(t: f32) -> f32 {
     1.0 - u * u * u
 }
 
+thread_local! {
+    /// A time `now_ms` returns instead of the clock's (0 = the clock): the benchmark records frames 33 ms apart this
+    /// way, however long saving each one takes.
+    pub(super) static CLOCK: Cell<u64> = const { Cell::new(0) };
+}
+
 /// Milliseconds on GetTickCount64's scale (other code compares with it), but to the millisecond: GetTickCount64 moves
 /// in 15.6 ms steps, so animations stepped at 64 Hz whatever the frame rate. Rebased if the two drift apart (sleep).
 pub(super) unsafe fn now_ms() -> u64 {
+    let set = CLOCK.get();
+    if set != 0 {
+        return set;
+    }
     static BASE: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
     let tick = GetTickCount64();
     let mut b = BASE.lock().unwrap();
@@ -118,5 +128,18 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
         if p == 0.0 {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_clock_is_the_time_until_it_is_cleared() {
+        CLOCK.set(123_456);
+        assert_eq!(unsafe { now_ms() }, 123_456);
+        CLOCK.set(0);
+        assert_ne!(unsafe { now_ms() }, 123_456);
     }
 }
