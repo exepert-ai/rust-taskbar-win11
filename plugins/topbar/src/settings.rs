@@ -584,6 +584,10 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                         .dots(dots)
                         .keys("colors colours theme template neon pastel ocean sunset forest synthwave nord dracula catppuccin gruvbox tokyo night mono")
                 },
+                choice(t!("Заголовок группы", "Heading position", ja: "見出しの位置", pt: "Posição do título", zh: "标题位置", es: "Posición del título", de: "Position der Überschrift", fr: "Position du titre"),
+                    &[(0u32, t!("Внутри карточки", "Inside the card", ja: "カードの中").to_string()), (1, t!("Над карточкой", "Above the card", ja: "カードの上").to_string())],
+                    crate::opt(Opt::StartHeadAbove), |v| crate::set_opt(Opt::StartHeadAbove, v))
+                    .keys("heading header title group outside top start11 place"),
                 choice(t!("Насыщенность цвета", "Card tint", ja: "色の濃さ", pt: "Intensidade da cor", zh: "颜色浓度", es: "Intensidad del color", de: "Farbstärke", fr: "Intensité de la couleur"),
                     &[(1u32, t!("Слабая", "Subtle", ja: "淡い").to_string()), (0, t!("Средняя", "Medium", ja: "標準").to_string()), (2, t!("Сильная", "Bold", ja: "濃い").to_string())],
                     crate::opt(Opt::StartCardTint), |v| crate::set_opt(Opt::StartCardTint, v)),

@@ -836,14 +836,14 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, heading, rc, pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
-            StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded } => {
+            StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded, card: card_at } => {
                 let order = group_order.get(item).copied().unwrap_or(1);
                 let rise = sec_rise(order, anim_now);
                 let gc = group_color(label, order.saturating_sub(1));
                 let base = gc.map_or(card_base, |c| mix(card_base, c, tint));
                 // the group's card first, under its heading and tiles
-                if so.pad > 0 {
-                    let cr = shift(start_node_rect(*left - so.pad, *top - so.pad, *right + so.pad, *end, sy), 0, rise);
+                if so.pad > 0 && *end > card_at.1 {
+                    let cr = shift(start_node_rect(card_at.0, card_at.1, card_at.2, *end, sy), 0, rise);
                     if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) {
                         let edge_c = match gc {
                             Some(c) if parts.edge => mix(c, base, 0.3),
@@ -874,7 +874,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     }
                 }
                 let head_c = match gc {
-                    Some(c) if parts.heading => crate::color::readable(c, if so.pad > 0 { base } else { pal().bg }),
+                    Some(c) if parts.heading => crate::color::readable(c, if so.pad > 0 && !so.head_above { base } else { pal().bg }),
                     _ => head_c,
                 };
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {

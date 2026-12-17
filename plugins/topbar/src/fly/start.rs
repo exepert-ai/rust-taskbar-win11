@@ -68,7 +68,8 @@ pub(super) enum StartNode {
     /// A group's name over its apps (sections style); `item` is the group's index in `PinLayout.items`.
     /// `top..bottom` is the heading's line; `end` is the bottom of the whole group (its card) as shown now, folding
     /// included, and `folded` whether it is folded (or folding).
-    GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32, end: i32, folded: bool },
+    /// `card` is the card's (left, top, right): under the heading, or around it.
+    GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32, end: i32, folded: bool, card: (i32, i32, i32) },
     /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`, `src` says where it sits.
     SectionTile { slot: usize, src: crate::start_pins::AppRef, size: TileSize, left: i32, top: i32, right: i32, bottom: i32 },
     /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
@@ -252,6 +253,9 @@ pub(super) fn set_tile_size(path: &str, size: TileSize) {
     save_later(sizes_file(), serialize_sizes(map));
 }
 
+/// Between a heading above its card and the card, logical px.
+pub(super) const HEAD_GAP: i32 = 4;
+
 /// Height of a group's heading in the sections style, logical px.
 pub(super) const GROUP_HEAD_H: i32 = LETTER_H + 6;
 /// Space under a group before the next one in its column.
@@ -280,6 +284,7 @@ pub(super) struct SecOpts<'a> {
     pub(super) pad: i32,    // inside a group's card; 0 without cards
     pub(super) head_h: i32, // a heading's line
     pub(super) tile_h: i32, // a Medium tile's height
+    pub(super) head_above: bool, // the heading over the card (Start11), not inside it
     pub(super) size_of: &'a dyn Fn(&str) -> TileSize,
     pub(super) open_of: &'a dyn Fn(&str) -> f32, // 1 open, 0 folded, between while folding
 }
@@ -288,7 +293,7 @@ pub(super) struct SecOpts<'a> {
 impl SecOpts<'static> {
     /// No cards, normal spacing and headings, every tile Medium, every group open.
     pub(super) fn plain(cols: usize, per_group: usize) -> SecOpts<'static> {
-        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, tile_h: PIN_H, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
+        SecOpts { cols, per_group, gap: GROUP_GAP, pad: 0, head_h: GROUP_HEAD_H, tile_h: PIN_H, head_above: false, size_of: &|_| TileSize::Medium, open_of: &|_| 1.0 }
     }
 }
 
@@ -305,7 +310,7 @@ pub(super) fn sec_opts_now() -> SecOpts<'static> {
         2 => GROUP_HEAD_H + 10,
         _ => GROUP_HEAD_H,
     };
-    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), size_of: &tile_size, open_of: &fold_open }
+    SecOpts { cols: grid_cols(), per_group: group_tiles(), gap, pad, head_h, tile_h: pin_h(), head_above: crate::opt(crate::Opt::StartHeadAbove) != 0, size_of: &tile_size, open_of: &fold_open }
 }
 
 /// Folded groups by lower-case name; `%APPDATA%\topbar-start-collapsed.txt`, one name per line.
@@ -921,16 +926,33 @@ pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, o: &S
     let uw = inner / (per_group as i32 * 2);
     let body = |refs: &[(AppRef, &str)]| pack(&refs.iter().map(|r| (o.size_of)(r.1)).collect::<Vec<_>>(), per_group * 2).1 as i32 * uh;
     let shown = |name: &str, refs: &[(AppRef, &str)]| (body(refs) as f32 * (o.open_of)(name).clamp(0.0, 1.0)).round() as i32;
-    let heights: Vec<i32> = groups.iter().map(|g| 2 * o.pad + o.head_h + shown(g.1, &g.2)).collect();
+    // with the heading above its card (and cards on), the card holds only the tiles: a folded group has none
+    let above = o.head_above && o.pad > 0;
+    let height = |name: &str, refs: &[(AppRef, &str)]| {
+        let tiles = shown(name, refs);
+        if above {
+            o.head_h + if tiles > 0 { HEAD_GAP + 2 * o.pad + tiles } else { 0 }
+        } else {
+            2 * o.pad + o.head_h + tiles
+        }
+    };
+    let heights: Vec<i32> = groups.iter().map(|g| height(g.1, &g.2)).collect();
     let places = masonry(&heights, gcols, o.gap);
     let mut bottom = y;
     for (((item, name, refs), (c, top)), h) in groups.iter().zip(places).zip(heights) {
         let (left, top) = (12 + c as i32 * col_w, y + top);
         let open = (o.open_of)(name);
-        let head = (left + o.pad, top + o.pad, left + col_w - gutter - o.pad, top + o.pad + o.head_h);
-        nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left: head.0, top: head.1, right: head.2, bottom: head.3, end: top + h, folded: open < 1.0 });
+        let right = left + col_w - gutter;
+        let (head, card, tiles_top) = if above {
+            let head = (left + 2, top, right - 2, top + o.head_h);
+            (head, (left, head.3 + HEAD_GAP, right), head.3 + HEAD_GAP + o.pad)
+        } else {
+            let head = (left + o.pad, top + o.pad, right - o.pad, top + o.pad + o.head_h);
+            (head, (left, top, right), head.3)
+        };
+        nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left: head.0, top: head.1, right: head.2, bottom: head.3, end: top + h, folded: open < 1.0, card });
         if open > 0.0 {
-            place(&mut nodes, &mut slot, refs, per_group * 2, uw, left + o.pad, head.3);
+            place(&mut nodes, &mut slot, refs, per_group * 2, uw, left + o.pad, tiles_top);
         } else {
             slot += refs.len(); // a folded group's slots stay numbered, so the rest keep theirs
         }
@@ -2266,6 +2288,33 @@ mod layout_tests {
         for t in nodes.iter().filter_map(|n| if let StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), left, right, .. } = *n { Some((left, right)) } else { None }) {
             assert!(heads.iter().any(|h| t.0 >= h.0 && t.1 <= h.1), "a tile sits inside a group's padding: {t:?}");
         }
+    }
+
+    #[test]
+    fn headings_sit_above_their_cards_or_in_them() {
+        let layout = PinLayout::parse(SAMPLE);
+        let inside = SecOpts { pad: 10, ..SecOpts::plain(2, 2) };
+        let above = SecOpts { head_above: true, ..SecOpts { pad: 10, ..SecOpts::plain(2, 2) } };
+        let head = |nodes: &[StartNode]| nodes.iter().find_map(|n| match n {
+            StartNode::GroupHeader { label, top, bottom, end, card, .. } if label == "Tools" => Some((*top, *bottom, *end, *card)),
+            _ => None,
+        }).unwrap();
+        let (it, _, _, ic) = head(&section_nodes(&layout, 560, &inside, 0).0);
+        assert_eq!(ic.1 + 10, it, "inside: the card starts a padding above the heading");
+        let (at, ab, aend, ac) = head(&section_nodes(&layout, 560, &above, 0).0);
+        assert_eq!(ac.1, ab + HEAD_GAP, "above: the card starts under the heading");
+        assert_eq!(aend - ac.1, 2 * 10 + 2 * PIN_H, "the card holds the tiles and its padding");
+        // the tiles sit inside the card
+        let tiles: Vec<i32> = section_nodes(&layout, 560, &above, 0).0.iter().filter_map(|n| match *n {
+            StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), top, .. } => Some(top),
+            _ => None,
+        }).collect();
+        assert!(tiles.iter().all(|&t| t >= ac.1 + 10), "{tiles:?} under {ac:?}");
+        // folded, a heading above its card leaves no card
+        let folded = SecOpts { open_of: &|n: &str| if n == "Tools" { 0.0 } else { 1.0 }, ..SecOpts { head_above: true, ..SecOpts { pad: 10, ..SecOpts::plain(2, 2) } } };
+        let (ft, _, fend, _) = head(&section_nodes(&layout, 560, &folded, 0).0);
+        assert_eq!(fend - ft, GROUP_HEAD_H);
+        let _ = at;
     }
 
     #[test]
