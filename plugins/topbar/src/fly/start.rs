@@ -454,17 +454,168 @@ pub(super) unsafe fn group_menu(hw: HWND, item: usize, x: i32, y: i32) {
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(m, MF_STRING, 2, wide(t!("Свернуть все группы", "Collapse all groups", ja: "すべてのグループを折りたたむ", pt: "Recolher todos os grupos", zh: "折叠所有分组", es: "Contraer todos los grupos", de: "Alle Gruppen zuklappen", fr: "Réduire tous les groupes")).as_ptr());
     AppendMenuW(m, MF_STRING, 3, wide(t!("Развернуть все группы", "Expand all groups", ja: "すべてのグループを展開", pt: "Expandir todos os grupos", zh: "展开所有分组", es: "Expandir todos los grupos", de: "Alle Gruppen aufklappen", fr: "Développer tous les groupes")).as_ptr());
+    // Colour: the palette's colours (or a vivid set), the picker, the theme's
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
+    let sub = CreatePopupMenu();
+    let own = own_color(&name);
+    AppendMenuW(sub, MF_STRING | if own.is_none() { MF_CHECKED } else { 0 }, 100, wide(t!("Цвет темы", "Theme colour", ja: "テーマの色", pt: "Cor do tema", zh: "主题颜色", es: "Color del tema", de: "Designfarbe", fr: "Couleur du thème")).as_ptr());
+    AppendMenuW(sub, MF_SEPARATOR, 0, null());
+    let pal = card_palette().unwrap_or(&crate::color::PALETTES[0]);
+    let mut bitmaps = Vec::new();
+    for (k, &c) in pal.colors.iter().enumerate() {
+        let b = swatch_bitmap(c, sc(16));
+        bitmaps.push(b);
+        AppendMenuW(sub, MF_STRING | if own == Some(c) { MF_CHECKED } else { 0 }, 101 + k, wide(&crate::color::hex(c)).as_ptr());
+        let mut mi: MENUITEMINFOW = zeroed();
+        mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
+        mi.fMask = MIIM_BITMAP;
+        mi.hbmpItem = b;
+        SetMenuItemInfoW(sub, 101 + k as u32, 0, &mi);
+    }
+    AppendMenuW(sub, MF_SEPARATOR, 0, null());
+    AppendMenuW(sub, MF_STRING, 120, wide(t!("Другой цвет…", "Custom colour…", ja: "カスタムの色…", pt: "Cor personalizada…", zh: "自定义颜色…", es: "Color personalizado…", de: "Eigene Farbe…", fr: "Couleur personnalisée…")).as_ptr());
+    AppendMenuW(m, MF_POPUP, sub as usize, wide(t!("Цвет", "Colour", ja: "色", pt: "Cor", zh: "颜色", es: "Color", de: "Farbe", fr: "Couleur")).as_ptr());
     let mut pt = POINT { x, y };
     ClientToScreen(hw, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
     DestroyMenu(m);
+    for b in bitmaps {
+        DeleteObject(b);
+    }
     match cmd {
         1 => toggle_fold(&name),
         2 => fold_all(true),
         3 => fold_all(false),
+        100 => set_group_color(&name, None),
+        101..=108 => set_group_color(&name, pal.colors.get(cmd as usize - 101).copied()),
+        120 => {
+            let index = PIN_LAYOUT.lock().unwrap().items.iter().take(item).filter(|it| matches!(it, crate::start_pins::StartItem::Group { .. })).count();
+            let start = group_color(&name, index);
+            let target = name.clone();
+            crate::color_picker::open(hw, &tf!("Цвет «{}»", "Colour for “{}”", name), start, mix(card(), pal_text(), 0.03), Box::new(move |c| {
+                set_group_color(&target, c);
+                let s = START_HW.load(Relaxed) as HWND;
+                if !s.is_null() {
+                    InvalidateRect(s, null(), 0);
+                }
+            }));
+        }
         _ => return,
     }
     InvalidateRect(hw, null(), 0);
+}
+
+fn pal_text() -> u32 {
+    pal().text
+}
+
+/// Each group's own colour by lower-case name; `%APPDATA%\\topbar-start-group-colors.txt`, "name<TAB>#RRGGBB" lines.
+static GROUP_COLORS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
+fn group_colors_file() -> PathBuf {
+    appdata_file("topbar-start-group-colors.txt")
+}
+
+pub(super) fn parse_group_colors(text: &str) -> HashMap<String, u32> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(n, c)| Some((n.trim().to_lowercase(), crate::color::parse_hex(c)?)))
+        .filter(|(n, _)| !n.is_empty())
+        .collect()
+}
+
+pub(super) fn serialize_group_colors(m: &HashMap<String, u32>) -> String {
+    let mut v: Vec<(&String, &u32)> = m.iter().collect();
+    v.sort();
+    v.into_iter().map(|(n, &c)| format!("{n}\t{}\n", crate::color::hex(c))).collect()
+}
+
+pub(super) fn group_colors_load() {
+    let text = std::fs::read_to_string(group_colors_file()).unwrap_or_default();
+    *GROUP_COLORS.lock().unwrap() = Some(parse_group_colors(&text));
+}
+
+pub(super) fn own_color(name: &str) -> Option<u32> {
+    GROUP_COLORS.lock().unwrap().as_ref().and_then(|m| m.get(&name.to_lowercase()).copied())
+}
+
+/// Gives group `name` its own colour, or (None) takes it away.
+pub(crate) fn set_group_color(name: &str, c: Option<u32>) {
+    let mut g = GROUP_COLORS.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    match c {
+        Some(c) => m.insert(name.to_lowercase(), c),
+        None => m.remove(&name.to_lowercase()),
+    };
+    save_later(group_colors_file(), serialize_group_colors(m));
+}
+
+/// How many groups have their own colour (Bar settings), and taking them all away.
+pub(crate) fn group_color_count() -> usize {
+    if GROUP_COLORS.lock().unwrap().is_none() {
+        group_colors_load();
+    }
+    GROUP_COLORS.lock().unwrap().as_ref().map_or(0, HashMap::len)
+}
+
+pub(crate) fn clear_group_colors() {
+    *GROUP_COLORS.lock().unwrap() = Some(HashMap::new());
+    let _ = std::fs::remove_file(group_colors_file());
+}
+
+/// The palette chosen in Bar settings, if any.
+pub(crate) fn card_palette() -> Option<&'static crate::color::Palette> {
+    match crate::opt(crate::Opt::StartCardPalette) {
+        0 => None,
+        v => crate::color::PALETTES.get(v as usize - 1),
+    }
+}
+
+/// The colour of group `name`, the `index`-th group: see `color::resolve`.
+pub(super) fn group_color(name: &str, index: usize) -> Option<u32> {
+    crate::color::resolve(own_color(name), card_palette(), index, crate::color::opt_color(crate::opt(crate::Opt::StartCardColor)))
+}
+
+/// What a group's colour paints besides its card: its heading, its edge, a stripe at its side.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct CardParts {
+    pub(super) heading: bool,
+    pub(super) edge: bool,
+    pub(super) stripe: bool,
+}
+
+/// The parts from the option, which stores what differs from heading + edge.
+pub(super) fn parts_of(v: u32) -> CardParts {
+    let b = v ^ 3;
+    CardParts { heading: b & 1 != 0, edge: b & 2 != 0, stripe: b & 4 != 0 }
+}
+
+/// How much of its colour a card takes.
+pub(super) fn card_tint() -> f32 {
+    match crate::opt(crate::Opt::StartCardTint) {
+        1 => 0.08,
+        2 => 0.30,
+        _ => 0.16,
+    }
+}
+
+/// A small square of colour for a menu item (32-bit, opaque).
+unsafe fn swatch_bitmap(c: u32, s: i32) -> HBITMAP {
+    let (b, bits) = dib(s, s);
+    if b.is_null() || bits.is_null() {
+        return b;
+    }
+    let (r, g, bl) = crate::color::channels(c);
+    let edge = mix(c, 0, 0.35);
+    let (er, eg, eb) = crate::color::channels(edge);
+    for y in 0..s {
+        for x in 0..s {
+            let border = x == 0 || y == 0 || x == s - 1 || y == s - 1;
+            let (r, g, bl) = if border { (er, eg, eb) } else { (r, g, bl) };
+            *bits.add((y * s + x) as usize) = 0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | bl as u32;
+        }
+    }
+    b
 }
 
 /// Folds or unfolds every group (the heading's right-click menu).
@@ -2091,5 +2242,16 @@ mod layout_tests {
         for t in nodes.iter().filter_map(|n| if let StartNode::SectionTile { src: crate::start_pins::AppRef::Member(..), left, right, .. } = *n { Some((left, right)) } else { None }) {
             assert!(heads.iter().any(|h| t.0 >= h.0 && t.1 <= h.1), "a tile sits inside a group's padding: {t:?}");
         }
+    }
+
+    #[test]
+    fn group_colours_survive_a_round_trip_and_parts_default_to_heading_and_edge() {
+        let text = "gaming\t#FF2E97\nTools\t#39ff14\nbroken\tnope\n\t#123456\n";
+        let m = parse_group_colors(text);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["tools"], crate::color::rgbx(0x39FF14));
+        assert_eq!(parse_group_colors(&serialize_group_colors(&m)), m);
+        assert_eq!(parts_of(0), CardParts { heading: true, edge: true, stripe: false });
+        assert_eq!(parts_of(1 | 4), CardParts { heading: false, edge: true, stripe: true });
     }
 }

@@ -785,6 +785,9 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         _ => f_label,
     };
     let head_c = if crate::opt(crate::Opt::StartHeadAccent) != 0 { pal().accent } else { mix(pal().dim, pal().text, 0.6) };
+    // the groups' colours: each one's own, a palette's, one for all (Bar settings and the heading's menu)
+    let (parts, tint) = (parts_of(crate::opt(crate::Opt::StartCardParts)), card_tint());
+    let card_base = mix(card, pal().text, 0.03);
     // where each group's card ends now (a folding group clips its tiles there)
     let group_end: HashMap<usize, i32> = layout.nodes.iter().filter_map(|n| match *n {
         StartNode::GroupHeader { item, end, .. } => Some((item, end)),
@@ -832,15 +835,34 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 SelectObject(dc, f_txt);
             }
             StartNode::GroupHeader { item, label, left, top, right, bottom, end, folded } => {
-                let rise = sec_rise(group_order.get(item).copied().unwrap_or(0), anim_now);
+                let order = group_order.get(item).copied().unwrap_or(1);
+                let rise = sec_rise(order, anim_now);
+                let gc = group_color(label, order.saturating_sub(1));
+                let base = gc.map_or(card_base, |c| mix(card_base, c, tint));
                 // the group's card first, under its heading and tiles
                 if so.pad > 0 {
                     let cr = shift(start_node_rect(*left - so.pad, *top - so.pad, *right + so.pad, *end, sy), 0, rise);
                     if cr.bottom > sc(vp_top) && cr.top < sc(vp_bot) {
-                        surface(dc, cr, mix(card, pal().text, 0.03), sc(12));
+                        let edge_c = match gc {
+                            Some(c) if parts.edge => mix(c, base, 0.3),
+                            _ => edge(base),
+                        };
+                        panel(dc, cr, base, edge_c, sc(12));
+                        if let (Some(c), true) = (gc, parts.stripe) {
+                            fill(dc, RECT { left: cr.left + sc(5), top: cr.top + sc(10), right: cr.left + sc(9), bottom: (cr.bottom - sc(10)).max(cr.top + sc(20)) }, c, sc(4));
+                        }
                     }
                 }
                 let rc = shift(start_node_rect(*left + 12, *top + 4, *right - 32, *bottom, sy), 0, rise);
+                if so.pad == 0 {
+                    if let (Some(c), true) = (gc, parts.stripe) {
+                        fill(dc, RECT { left: rc.left - sc(9), top: rc.top + sc(4), right: rc.left - sc(5), bottom: rc.bottom - sc(4) }, c, sc(4));
+                    }
+                }
+                let head_c = match gc {
+                    Some(c) if parts.heading => crate::color::readable(c, if so.pad > 0 { base } else { pal().bg }),
+                    _ => head_c,
+                };
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }

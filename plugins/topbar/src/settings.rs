@@ -122,16 +122,21 @@ struct Row {
     confirm: bool, // a second click does it ("click again")
     act: Rc<dyn Fn(usize)>, // the chip's index for a Choice, 0 otherwise
     keys: String,               // more words the search finds the row by
+    dots: Vec<u32>,             // colours shown after the label (a palette)
     marks: Vec<(usize, usize)>, // bytes of the label the search found, lit up
     src: Option<(usize, usize)>, // a search result's section and its place there
 }
 
 impl Row {
     fn new(label: impl Into<String>, kind: Kind, act: impl Fn(usize) + 'static) -> Row {
-        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, act: Rc::new(act), keys: String::new(), marks: Vec::new(), src: None }
+        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, act: Rc::new(act), keys: String::new(), dots: Vec::new(), marks: Vec::new(), src: None }
     }
     fn hint(mut self, h: impl Into<String>) -> Row {
         self.hint = h.into();
+        self
+    }
+    fn dots(mut self, d: Vec<u32>) -> Row {
+        self.dots = d;
         self
     }
     fn keys(mut self, k: &str) -> Row {
@@ -267,6 +272,41 @@ pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
 
 fn pct(v: impl std::fmt::Display) -> String {
     format!("{v} %")
+}
+
+/// The colour picker for every group card's colour (Card colour).
+unsafe fn pick_card_color() {
+    let start = crate::color::opt_color(crate::opt(Opt::StartCardColor));
+    crate::color_picker::open(WIN.get(), t!("Цвет карточек", "Card colour", ja: "カードの色", pt: "Cor dos cartões", zh: "卡片颜色", es: "Color de las tarjetas", de: "Kartenfarbe", fr: "Couleur des cartes"), start, card(), Box::new(|c| {
+        crate::set_opt(Opt::StartCardColor, crate::color::color_opt(c));
+        let w = WIN.get();
+        if !w.is_null() {
+            InvalidateRect(w, null(), 0);
+        }
+    }));
+}
+
+/// Flips one of the parts a group's colour paints (the option stores what differs from heading + edge).
+fn flip_part(bit: u32) {
+    crate::set_opt(Opt::StartCardParts, crate::opt(Opt::StartCardParts) ^ bit);
+}
+
+fn part_on(bit: u32) -> bool {
+    (crate::opt(Opt::StartCardParts) ^ 3) & bit != 0
+}
+
+/// Where chips `ws` wide (gap `gap`) go when they flow over lines `avail` wide: each one's x and line, and the lines.
+fn chip_flow(ws: &[i32], avail: i32, gap: i32) -> (Vec<(i32, usize)>, usize) {
+    let (mut x, mut line, mut out) = (0, 0, Vec::with_capacity(ws.len()));
+    for &w in ws {
+        if x > 0 && x + w > avail {
+            x = 0;
+            line += 1;
+        }
+        out.push((x, line));
+        x += w + gap;
+    }
+    (out, if ws.is_empty() { 0 } else { line + 1 })
 }
 
 /// Start's size choices, with the size the user dragged Start to (px, 100 and up) lit as one more while it is in use.
@@ -524,6 +564,35 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     &[(1u32, t!("Плотно", "Compact", ja: "狭い").to_string()), (0, t!("Удобно", "Comfortable", ja: "標準").to_string()), (2, t!("Свободно", "Spacious", ja: "広い").to_string())],
                     crate::opt(Opt::StartSpacing), |v| crate::set_opt(Opt::StartSpacing, v)),
                 toggle(t!("Карточки групп", "Group cards", ja: "グループのカード", pt: "Cartões de grupo", zh: "分组卡片", es: "Tarjetas de grupo", de: "Gruppenkarten", fr: "Cartes de groupe"), crate::opt(Opt::StartGroupCards) != 0, || flip(Opt::StartGroupCards)),
+                {
+                    let one = crate::color::opt_color(crate::opt(Opt::StartCardColor));
+                    Row::new(t!("Цвет карточек", "Card colour", ja: "カードの色", pt: "Cor dos cartões", zh: "卡片颜色", es: "Color de las tarjetas", de: "Kartenfarbe", fr: "Couleur des cartes"), Kind::Action, |_| pick_card_color())
+                        .swatch(one.unwrap_or(card()))
+                        .hint(one.map_or(t!("Тема", "Theme", ja: "テーマ").to_string(), crate::color::hex))
+                        .keys("color colour picker rgb hex custom one all cards tint")
+                },
+                {
+                    let names: Vec<(u32, String)> = std::iter::once((0u32, t!("Нет", "None", ja: "なし").to_string())).chain(crate::color::PALETTES.iter().enumerate().map(|(k, p)| (k as u32 + 1, p.name.to_string()))).collect();
+                    let dots = crate::fly::card_palette().map_or(Vec::new(), |p| p.colors.to_vec());
+                    choice(t!("Палитра групп", "Group palette", ja: "グループのパレット", pt: "Paleta dos grupos", zh: "分组调色板", es: "Paleta de grupos", de: "Gruppenpalette", fr: "Palette des groupes"), &names, crate::opt(Opt::StartCardPalette), |v| crate::set_opt(Opt::StartCardPalette, v))
+                        .dots(dots)
+                        .keys("colors colours theme template neon pastel ocean sunset forest synthwave nord dracula catppuccin gruvbox tokyo night mono")
+                },
+                choice(t!("Насыщенность цвета", "Card tint", ja: "色の濃さ", pt: "Intensidade da cor", zh: "颜色浓度", es: "Intensidad del color", de: "Farbstärke", fr: "Intensité de la couleur"),
+                    &[(1u32, t!("Слабая", "Subtle", ja: "淡い").to_string()), (0, t!("Средняя", "Medium", ja: "標準").to_string()), (2, t!("Сильная", "Bold", ja: "濃い").to_string())],
+                    crate::opt(Opt::StartCardTint), |v| crate::set_opt(Opt::StartCardTint, v)),
+                toggle(t!("Заголовок цветом группы", "Colour the heading", ja: "見出しに色を付ける", pt: "Colorir o título", zh: "标题上色", es: "Colorear el título", de: "Überschrift einfärben", fr: "Colorer le titre"), part_on(1), || flip_part(1))
+                    .hint(t!("читаемо всегда", "kept readable", ja: "常に読みやすく").to_string()),
+                toggle(t!("Рамка цветом группы", "Colour the edge", ja: "枠に色を付ける", pt: "Colorir a borda", zh: "边框上色", es: "Colorear el borde", de: "Rand einfärben", fr: "Colorer le bord"), part_on(2), || flip_part(2)),
+                toggle(t!("Полоса сбоку", "Side stripe", ja: "横のライン", pt: "Faixa lateral", zh: "侧边条", es: "Franja lateral", de: "Seitenstreifen", fr: "Bande latérale"), part_on(4), || flip_part(4)),
+                {
+                    let n = crate::fly::group_color_count();
+                    let mut r = Row::new(t!("Сбросить цвета групп", "Clear group colours", ja: "グループの色をリセット", pt: "Limpar cores dos grupos", zh: "清除分组颜色", es: "Quitar colores de grupos", de: "Gruppenfarben zurücksetzen", fr: "Effacer les couleurs des groupes"), Kind::Action, |_| crate::fly::clear_group_colors())
+                        .hint(tf!("своих цветов: {}", "{} with their own", n))
+                        .keys("reset remove colours colors right-click group");
+                    r.confirm = true;
+                    r
+                },
                 choice(t!("Заголовки групп", "Group headings", ja: "グループの見出し", pt: "Títulos dos grupos", zh: "分组标题", es: "Títulos de grupo", de: "Gruppenüberschriften", fr: "Titres de groupe"),
                     &[(1u32, t!("Мелкие", "Small", ja: "小").to_string()), (0, t!("Обычные", "Normal", ja: "標準").to_string()), (2, t!("Крупные", "Large", ja: "大").to_string())],
                     crate::opt(Opt::StartHeadSize), |v| crate::set_opt(Opt::StartHeadSize, v)),
@@ -1275,7 +1344,13 @@ unsafe fn paint(h: HWND) {
         .map(|r| match &r.kind {
             Kind::Choice(opts, _) => {
                 let label = text_size(dc, f_body, &r.label).0 + if r.swatch.is_some() { sc(30) } else { 0 };
-                if wraps(logical(label), logical(chips_w(opts)), logical(crt - cl)) { 2 * ROW } else { ROW }
+                if wraps(logical(label), logical(chips_w(opts)), logical(crt - cl)) {
+                    let ws: Vec<i32> = opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).collect();
+                    let avail = crt - cl - sc(32) - if r.swatch.is_some() { sc(30) } else { 0 };
+                    ROW + 8 + chip_flow(&ws, avail, sc(4)).1 as i32 * (ROW - 8)
+                } else {
+                    ROW
+                }
             }
             Kind::Tip => ROW + 14, // its how-to on a second line
             _ => ROW,
@@ -1367,11 +1442,17 @@ unsafe fn paint(h: HWND) {
             Kind::Choice(opts, cur) => {
                 SelectObject(dc, f_small);
                 let ws: Vec<i32> = opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).collect();
-                // on one line the chips sit at the right end; a tall row has them on its second line, from the left
+                // on one line the chips sit at the right end; a tall row has them under the label, flowing from the left
                 let mut x = if tall { lx } else { rx - ws.iter().sum::<i32>() - sc(4) * (ws.len() as i32 - 1).max(0) };
                 let pill = sc(28);
-                let ccy = if tall { rc.top + sc(ROW) + sc(ROW - 8) / 2 } else { cy };
+                let flow = chip_flow(&ws, rx - lx, sc(4)).0;
                 for (k, o) in opts.iter().enumerate() {
+                    let ccy = if tall {
+                        x = lx + flow[k].0;
+                        rc.top + sc(ROW) + sc(ROW - 8) / 2 + flow[k].1 as i32 * sc(ROW - 8)
+                    } else {
+                        cy
+                    };
                     let pr = RECT { left: x, top: ccy - pill / 2, right: x + ws[k], bottom: ccy - pill / 2 + pill };
                     let on = *cur == Some(k);
                     let bg = if on { p.accent } else if hov == Some(Hit::Chip(i, k)) { mix(card, p.text, 0.12) } else { mix(card, p.text, 0.06) };
@@ -1422,6 +1503,18 @@ unsafe fn paint(h: HWND) {
         }
         SelectObject(dc, f_body);
         text(dc, &r.label, lab, label_c, DT_LEFT);
+        // a palette's colours after its label
+        if !r.dots.is_empty() {
+            let mut dx = lx + text_size(dc, f_body, &r.label).0 + sc(14);
+            let d = sc(10);
+            for &c in &r.dots {
+                if dx + d > lab.right {
+                    break;
+                }
+                fill(dc, RECT { left: dx, top: lcy - d / 2, right: dx + d, bottom: lcy + d / 2 }, c, d);
+                dx += d + sc(4);
+            }
+        }
     }
     RestoreDC(dc, saved);
     TOPS.set(row_tops);
@@ -1699,6 +1792,15 @@ mod tests {
         assert_eq!(counts.len(), sections().len());
         let (v, counts) = unsafe { search_rows("qqqzzz") };
         assert!(v.is_empty() && counts.iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn chips_flow_over_lines() {
+        let (pos, lines) = chip_flow(&[50, 50, 50, 50, 50], 160, 4);
+        assert_eq!(lines, 2);
+        assert_eq!(pos, [(0, 0), (54, 0), (108, 0), (0, 1), (54, 1)]);
+        assert_eq!(chip_flow(&[300], 100, 4), (vec![(0, 0)], 1), "one too wide still gets a line");
+        assert_eq!(chip_flow(&[], 100, 4).1, 0);
     }
 
     #[test]

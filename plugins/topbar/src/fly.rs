@@ -13,6 +13,7 @@ mod frames; // the frame clock: one frame per refresh of the screen while someth
 use frames::*;
 use sprites::*;
 pub(crate) use bench::bench;
+pub(crate) use start::{card_palette, clear_group_colors, group_color_count};
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 pub(crate) use appicons::*;
@@ -896,6 +897,7 @@ pub fn toggle(k: Kind) {
                 names_load();
                 sizes_load();
                 collapsed_load();
+                group_colors_load();
                 sec_seen_clear();
                 OPEN_PIN_GROUP.set(None);
                 GROUP_RENAME.set(None);

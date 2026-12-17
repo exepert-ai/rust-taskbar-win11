@@ -30,6 +30,9 @@ pub(super) unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge: u32, rad: i32) {
     if style().light() {
         fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
     }
+    if !style().square() && fast_surface(dc, rc, edge, base, rad.min(rc.right - rc.left).min(rc.bottom - rc.top)) {
+        return; // the edge and the base in one pass
+    }
     fill(dc, rc, edge, rad);
     fill(dc, inset(rc, 1), base, (rad - 2).max(2));
 }

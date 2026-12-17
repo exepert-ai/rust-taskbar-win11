@@ -39,6 +39,8 @@ mod snip; // which capture hotkey the bar owns (pure: host-tested)
 mod shot;
 mod lang;
 mod settings;
+mod color; // colours of Start's group cards: RGB/HSV/HSL, contrast, palettes (pure)
+mod color_picker; // the colour picker window
 mod settings_search; // the search of Bar settings: pure, testable on the host
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
@@ -245,8 +247,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide }
-pub(crate) const OPTS: [(Opt, &str); 48] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed }
+pub(crate) const OPTS: [(Opt, &str); 54] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -295,6 +297,12 @@ pub(crate) const OPTS: [(Opt, &str); 48] = [
     (Opt::StartIconSize, "topbar-start-icon-size.txt"), // 0 normal, 1 small, 2 large icons in tiles (sections)
     (Opt::StartNoAnim, "topbar-start-no-anim.txt"), // 1: no Start animations (also off when Windows has them off)
     (Opt::SettingsSide, "topbar-settings-side.txt"), // Bar settings' section list: 0 default, 1 icons only, else px
+    (Opt::StartCardColor, "topbar-start-card-color.txt"), // one colour for every group card: 0x1_BBGGRR, 0 the theme's
+    (Opt::StartCardPalette, "topbar-start-card-palette.txt"), // groups coloured from palette n (1..), 0 none
+    (Opt::StartCardTint, "topbar-start-card-tint.txt"), // how much colour a card takes: 0 medium, 1 subtle, 2 bold
+    (Opt::StartCardParts, "topbar-start-card-parts.txt"), // what else is coloured, flipped from heading+edge: 1 heading, 2 edge, 4 stripe
+    (Opt::StartRgb, "topbar-start-rgb.txt"), // RGB lighting on the cards: 0 off, 1 wave, 2 breathing, 3 cycle
+    (Opt::StartRgbSpeed, "topbar-start-rgb-speed.txt"), // 0 normal (4 s), 1 slow (8 s), 2 fast (2 s)
 ];
 
 thread_local! {
