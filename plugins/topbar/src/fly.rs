@@ -64,6 +64,7 @@ enum Act {
     PinGroupMember(usize), // member tile inside an open Pinned Group card
     PinSlot(usize), // an app tile under a group's heading (sections style): index into start::pin_slots()
     AllPage, // "All apps ›" / "‹ Back" on a section heading: switches between the Pinned and the A-Z page
+    GroupHead(usize), // a group's heading in the sections style (`items` index): grab it to move the whole group
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -162,13 +163,13 @@ static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
 const START_FOOT: i32 = 112;
 const GRID_H: i32 = 82;
 
-/// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=8 is picked.
+/// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=12 is picked.
 fn grid_cols() -> usize {
     cols_for(crate::opt(crate::Opt::StartCols))
 }
 
 fn cols_for(v: u32) -> usize {
-    if (4..=8).contains(&v) { v as usize } else { 6 }
+    if (4..=12).contains(&v) { v as usize } else { 6 }
 }
 
 thread_local! {
@@ -201,7 +202,8 @@ thread_local! {
     static OPEN_PIN_GROUP: Cell<Option<OpenPinGroup>> = const { Cell::new(None) };
     static GROUP_RENAME: RefCell<Option<String>> = const { RefCell::new(None) };
     static TILE_RENAME: RefCell<Option<(String, String)>> = const { RefCell::new(None) }; // pinned app (path) being renamed, its new name so far
-    static ALL_PAGE: Cell<bool> = const { Cell::new(false) }; // with "A-Z on its own page": the A-Z page is showing
+    static ALL_PAGE: Cell<bool> = const { Cell::new(false) };
+    static SEC_DRAG: Cell<Option<SecDrag>> = const { Cell::new(None) }; // a tile or group held in the sections style // with "A-Z on its own page": the A-Z page is showing
     static PIN_DRAG: Cell<Option<PinDrag>> = const { Cell::new(None) };
     static TILE_GLIDE: RefCell<HashMap<String, (f32, f32, u64)>> = RefCell::new(HashMap::new());
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
@@ -527,7 +529,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                             v.push((rc, Act::App(idx)));
                         }
                     }
-                    StartNode::SectionTile { slot, left, top, right, bottom } => {
+                    StartNode::SectionTile { slot, left, top, right, bottom, .. } => {
                         if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
                             v.push((rc, Act::PinSlot(slot)));
                         }
@@ -537,7 +539,12 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                             v.push((rc, Act::AllPage));
                         }
                     }
-                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } | StartNode::GroupHeader { .. } => {}
+                    StartNode::GroupHeader { item, left, top, right, bottom, .. } => {
+                        if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                            v.push((rc, Act::GroupHead(item)));
+                        }
+                    }
+                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } => {}
                 }
             }
             if crate::opt(crate::Opt::NoStore) == 0 {
@@ -674,6 +681,7 @@ const MHEAD_H: i32 = 58;
 
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
+    SEC_DRAG.set(None);
     OPEN_PIN_GROUP.set(None);
     GROUP_RENAME.set(None);
     TILE_RENAME.set(None);
@@ -1157,7 +1165,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::PinGroupTitle => {
             start_group_rename();
         }
-        Act::PinItem(_) | Act::PinGroupMember(_) => {}
+        Act::PinItem(_) | Act::PinGroupMember(_) | Act::GroupHead(_) => {} // these act through their drags
         Act::PinSlot(i) => {
             if let Some(path) = pin_slots().get(i).cloned() {
                 launch_path(&path);
@@ -1334,6 +1342,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
             }
+            if let Some(mut d) = SEC_DRAG.get() {
+                if !d.active && (wp & 1) == 0 /* MK_LBUTTON */ {
+                    SEC_DRAG.set(None);
+                } else {
+                    d.cur = (x, y);
+                    if !d.active && drag_crossed(d.down, d.cur) {
+                        d.active = true;
+                        SetCapture(hw);
+                    }
+                    SEC_DRAG.set(Some(d));
+                    if d.active {
+                        InvalidateRect(hw, null(), 0);
+                    }
+                }
+            }
             if let Some(mut d) = PIN_DRAG.get() {
                 if !d.active && (wp & 1) == 0 /* MK_LBUTTON */ {
                     PIN_DRAG.set(None);
@@ -1372,6 +1395,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if let Act::Tile(i) = a {
                     TILE_GRAB.set(Some((i, (x, y), (x, y))));
                     SetCapture(hw);
+                } else if let Act::PinSlot(slot) = a {
+                    SEC_DRAG.set(Some(SecDrag { src: SecSrc::Tile(slot), down: (x, y), cur: (x, y), active: false }));
+                } else if let Act::GroupHead(item) = a {
+                    SEC_DRAG.set(Some(SecDrag { src: SecSrc::Group(item), down: (x, y), cur: (x, y), active: false }));
                 } else if let Act::PinItem(idx) = a {
                     PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
                 } else if let Act::PinGroupMember(member) = a {
@@ -1450,6 +1477,16 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_LBUTTONUP => {
+            if let Some(d) = SEC_DRAG.take() {
+                if d.active {
+                    ReleaseCapture();
+                }
+                if finish_sec_drag(size(Kind::Start).0, d, x, y) {
+                    close();
+                    return 0;
+                }
+                InvalidateRect(hw, null(), 0);
+            }
             if let Some(d) = PIN_DRAG.take() {
                 finish_pin_drag(hw, d, x, y);
             }
@@ -1507,6 +1544,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 handle_group_rename_char(c);
             } else if k == Kind::Start && TILE_RENAME.with_borrow(|r| r.is_some()) {
                 handle_tile_rename_char(c);
+            } else if c == 27 && SEC_DRAG.get().is_some_and(|d| d.active) {
+                SEC_DRAG.set(None);
+                ReleaseCapture();
+                InvalidateRect(hw, null(), 0);
             } else if c == 27 {
                 if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);

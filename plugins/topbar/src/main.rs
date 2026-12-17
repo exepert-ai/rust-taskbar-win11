@@ -244,8 +244,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage }
-pub(crate) const OPTS: [(Opt, &str); 39] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles }
+pub(crate) const OPTS: [(Opt, &str); 40] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -285,6 +285,7 @@ pub(crate) const OPTS: [(Opt, &str); 39] = [
     (Opt::StartHeight, "topbar-start-height.txt"), // 0 normal (640), 1 tall (820), 2 all the room above the bar
     (Opt::StartGroupStyle, "topbar-start-group-style.txt"), // 0 folder tiles, 1 sections with a heading
     (Opt::StartAllPage, "topbar-start-all-page.txt"), // 1: the A-Z list on its own page behind "All apps"
+    (Opt::StartGroupTiles, "topbar-start-group-tiles.txt"), // 0: 4; else 3..=6 tiles per row inside a group (sections)
 ];
 
 thread_local! {

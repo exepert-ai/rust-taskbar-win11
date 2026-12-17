@@ -280,6 +280,112 @@ impl PinLayout {
     }
 }
 
+/// A pinned app by where it sits: a loose pin at `items[i]`, or member `m` of the group at `items[g]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppRef {
+    Loose(usize),
+    Member(usize, usize),
+}
+
+/// Where a dragged app goes, in indices of the layout as it is before the move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// A loose pin before `items[at]` (`at == items.len()`: at the end).
+    Loose(usize),
+    /// Into the group at `items[group]`, before member `at` (`at == len`: at the end).
+    InGroup(usize, usize),
+    /// Together with the loose app at `items[item]`, as a new group.
+    NewGroupWith(usize),
+}
+
+impl PinLayout {
+    /// Moves one app (the sections style's drag-and-drop). A group left empty goes and one left with a single app
+    /// becomes that loose pin, as `parse` would make it. False when nothing changes or an index is stale.
+    pub fn move_app(&mut self, from: AppRef, to: Dest, default_group_name: &str) -> bool {
+        let n = self.items.len();
+        let is_group = |items: &[StartItem], i: usize| matches!(items.get(i), Some(StartItem::Group { .. }));
+        let is_app = |items: &[StartItem], i: usize| matches!(items.get(i), Some(StartItem::App(_)));
+        // the app being moved, and the moves that change nothing
+        let path = match from {
+            AppRef::Loose(i) => match self.items.get(i) {
+                Some(StartItem::App(p)) => p.clone(),
+                _ => return false,
+            },
+            AppRef::Member(g, m) => match self.items.get(g) {
+                Some(StartItem::Group { apps, .. }) if m < apps.len() => apps[m].clone(),
+                _ => return false,
+            },
+        };
+        match (from, to) {
+            (AppRef::Loose(i), Dest::Loose(at)) if at == i || at == i + 1 => return false,
+            (AppRef::Loose(i), Dest::NewGroupWith(t)) if t == i => return false,
+            (AppRef::Member(g, m), Dest::InGroup(g2, at)) if g == g2 && (at == m || at == m + 1) => return false,
+            (_, Dest::Loose(at)) if at > n => return false,
+            (_, Dest::InGroup(g, _)) if !is_group(&self.items, g) => return false,
+            (_, Dest::NewGroupWith(t)) if !is_app(&self.items, t) => return false,
+            _ => {}
+        }
+        // take it out; a loose pin's removal shifts the items after it
+        let mut to = to;
+        match from {
+            AppRef::Loose(i) => {
+                self.items.remove(i);
+                let shift = |k: usize| if k > i { k - 1 } else { k };
+                to = match to {
+                    Dest::Loose(at) => Dest::Loose(shift(at)),
+                    Dest::InGroup(g, at) => Dest::InGroup(shift(g), at),
+                    Dest::NewGroupWith(t) => Dest::NewGroupWith(shift(t)),
+                };
+            }
+            AppRef::Member(g, m) => {
+                if let Some(StartItem::Group { apps, .. }) = self.items.get_mut(g) {
+                    apps.remove(m);
+                }
+                if let Dest::InGroup(g2, at) = to {
+                    if g2 == g && at > m {
+                        to = Dest::InGroup(g2, at - 1);
+                    }
+                }
+            }
+        }
+        // put it in
+        match to {
+            Dest::Loose(at) => {
+                let at = at.min(self.items.len());
+                self.items.insert(at, StartItem::App(path));
+            }
+            Dest::InGroup(g, at) => match self.items.get_mut(g) {
+                Some(StartItem::Group { apps, .. }) => {
+                    let at = at.min(apps.len());
+                    apps.insert(at, path);
+                }
+                _ => return false,
+            },
+            Dest::NewGroupWith(t) => match self.items.get(t) {
+                Some(StartItem::App(existing)) => {
+                    let existing = existing.clone();
+                    self.items[t] = StartItem::Group { name: sanitize_group_name_or_default(default_group_name, DEFAULT_GROUP_NAME), apps: vec![existing, path] };
+                }
+                _ => return false,
+            },
+        }
+        self.normalize();
+        true
+    }
+
+    /// No empty groups and no one-app groups (that app becomes a loose pin where the group was).
+    fn normalize(&mut self) {
+        self.items.retain(|it| !matches!(it, StartItem::Group { apps, .. } if apps.is_empty()));
+        for it in &mut self.items {
+            if let StartItem::Group { apps, .. } = it {
+                if apps.len() == 1 {
+                    *it = StartItem::App(apps.remove(0));
+                }
+            }
+        }
+    }
+}
+
 pub const fn reorder_index(from: usize, target: usize, rel_x: i32, cell_w: i32) -> usize {
     if from == target || cell_w <= 0 {
         return target;

@@ -39,10 +39,10 @@ pub(super) const TILE_GLIDE_MS: f32 = 150.0;
 pub(super) enum StartNode {
     SectionHeader { text: &'static str, top: i32, bottom: i32 },
     LetterHeader { label: String, top: i32, bottom: i32 },
-    /// A group's name over its apps (sections style).
-    GroupHeader { label: String, top: i32, bottom: i32 },
-    /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`.
-    SectionTile { slot: usize, left: i32, top: i32, right: i32, bottom: i32 },
+    /// A group's name over its apps (sections style); `item` is the group's index in `PinLayout.items`.
+    GroupHeader { item: usize, label: String, left: i32, top: i32, right: i32, bottom: i32 },
+    /// One app of the Pinned section in the sections style; `slot` indexes `pin_slots()`, `src` says where it sits.
+    SectionTile { slot: usize, src: crate::start_pins::AppRef, left: i32, top: i32, right: i32, bottom: i32 },
     /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
     PageSwitch { to_all: bool, top: i32, bottom: i32 },
     PinTile { idx: usize, left: i32, top: i32, right: i32, bottom: i32 },
@@ -80,6 +80,7 @@ pub(super) fn start_w() -> i32 {
     let want = match crate::opt(crate::Opt::StartWidth) {
         1 => 720,
         2 => 900,
+        3 => 1200,
         _ => 560,
     };
     want.min(screen).max(400)
@@ -98,6 +99,34 @@ pub(super) fn page_mode() -> bool {
     crate::opt(crate::Opt::StartAllPage) != 0 && QUERY.with_borrow(|q| q.is_empty())
 }
 
+/// Tiles per row inside one group in the sections style (the bar's "Tiles per group row"): 4 unless 3..=6 is picked.
+pub(super) fn group_tiles() -> usize {
+    match crate::opt(crate::Opt::StartGroupTiles) {
+        v @ 3..=6 => v as usize,
+        _ => 4,
+    }
+}
+
+/// Height of a group's heading in the sections style, logical px.
+pub(super) const GROUP_HEAD_H: i32 = LETTER_H + 6;
+/// Space under a group before the next one in its column.
+pub(super) const GROUP_GAP: i32 = 10;
+
+/// Masonry: each group (by height, in order) goes into the column that is least tall so far; ties go left.
+/// Returns (column, top) per group, tops relative to where the groups start.
+pub(super) fn masonry(heights: &[i32], cols: usize) -> Vec<(usize, i32)> {
+    let mut col_h = vec![0; cols.max(1)];
+    heights
+        .iter()
+        .map(|&h| {
+            let c = (0..col_h.len()).min_by_key(|&c| (col_h[c], c)).unwrap_or(0);
+            let top = col_h[c];
+            col_h[c] += h + GROUP_GAP;
+            (c, top)
+        })
+        .collect()
+}
+
 /// In the sections style every pinned app is one tile: the loose ones first, then each group's apps in order.
 pub(super) fn pin_slots() -> Vec<String> {
     slots_of(&PIN_LAYOUT.lock().unwrap())
@@ -110,54 +139,237 @@ pub(super) fn slots_of(layout: &crate::start_pins::PinLayout) -> Vec<String> {
     loose.chain(grouped).collect()
 }
 
-/// Arrow keys among the section tiles, by where the tiles sit (rows end early at each group): Left/Right step along,
-/// Up/Down go to the nearest tile in the row above or below. None when there is no tile that way.
+/// Arrow keys among the section tiles, by where the tiles sit: Left/Right step along; Up/Down stay in the group column
+/// (masonry) while it has a tile that way, else go to the nearest row above or below, at the nearest tile.
 pub(super) fn section_step(nodes: &[StartNode], cur: usize, key: u16) -> Option<usize> {
-    let tiles: Vec<(usize, i32, i32)> = nodes
+    use crate::start_pins::AppRef;
+    // the column a group sits in, by its heading's left edge
+    let col_of = |item: usize| nodes.iter().find_map(|n| match *n {
+        StartNode::GroupHeader { item: i, left, .. } if i == item => Some(left),
+        _ => None,
+    });
+    let tiles: Vec<(usize, i32, i32, Option<i32>)> = nodes
         .iter()
-        .filter_map(|n| if let StartNode::SectionTile { slot, left, top, right, .. } = *n { Some((slot, (left + right) / 2, top)) } else { None })
+        .filter_map(|n| match *n {
+            StartNode::SectionTile { slot, src, left, top, right, .. } => {
+                let col = if let AppRef::Member(g, _) = src { col_of(g) } else { None };
+                Some((slot, (left + right) / 2, top, col))
+            }
+            _ => None,
+        })
         .collect();
-    let &(_, cx, cy) = tiles.iter().find(|t| t.0 == cur)?;
+    let &(_, cx, cy, ccol) = tiles.iter().find(|t| t.0 == cur)?;
+    let step = |pool: &[&(usize, i32, i32, Option<i32>)]| -> Option<usize> {
+        let row = if key == VK_UP {
+            pool.iter().filter(|t| t.2 < cy).map(|t| t.2).max()?
+        } else {
+            pool.iter().filter(|t| t.2 > cy).map(|t| t.2).min()?
+        };
+        pool.iter().filter(|t| t.2 == row).min_by_key(|t| (t.1 - cx).abs()).map(|t| t.0)
+    };
     match key {
         VK_LEFT => cur.checked_sub(1),
         VK_RIGHT => tiles.iter().any(|t| t.0 == cur + 1).then_some(cur + 1),
         VK_UP | VK_DOWN => {
-            let row = if key == VK_UP {
-                tiles.iter().filter(|t| t.2 < cy).map(|t| t.2).max()?
-            } else {
-                tiles.iter().filter(|t| t.2 > cy).map(|t| t.2).min()?
-            };
-            tiles.iter().filter(|t| t.2 == row).min_by_key(|t| (t.1 - cx).abs()).map(|t| t.0)
+            let all: Vec<_> = tiles.iter().collect();
+            let same: Vec<_> = tiles.iter().filter(|t| ccol.is_some() && t.3 == ccol).collect();
+            step(&same).or_else(|| step(&all))
         }
         _ => None,
     }
 }
 
-/// The Pinned section in the sections style, from logical `y`: loose apps in a grid, then for every group its heading
-/// and its apps in a grid. Returns the nodes and the `y` under them; slots are numbered as in `slots_of`.
-pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, mut y: i32) -> (Vec<StartNode>, i32) {
-    use crate::start_pins::StartItem;
-    let cw = (w - 24) / cols as i32;
-    let mut nodes = Vec::new();
-    let mut slot = 0;
-    let grid = |nodes: &mut Vec<StartNode>, n: usize, y: &mut i32, slot: &mut usize| {
-        for k in 0..n {
-            let (c, row) = ((k % cols) as i32, (k / cols) as i32);
-            nodes.push(StartNode::SectionTile { slot: *slot, left: 12 + c * cw, top: *y + row * PIN_H, right: 12 + (c + 1) * cw, bottom: *y + (row + 1) * PIN_H });
-            *slot += 1;
-        }
-        *y += n.div_ceil(cols) as i32 * PIN_H;
-    };
-    let loose = layout.items.iter().filter(|it| matches!(it, StartItem::App(_))).count();
-    grid(&mut nodes, loose, &mut y, &mut slot);
-    for it in &layout.items {
-        if let StartItem::Group { name, apps } = it {
-            nodes.push(StartNode::GroupHeader { label: name.clone(), top: y, bottom: y + LETTER_H + 6 });
-            y += LETTER_H + 6;
-            grid(&mut nodes, apps.len(), &mut y, &mut slot);
+/// What a drag in the sections style holds: a tile (by slot) or a whole group (by its heading, `items` index).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SecSrc {
+    Tile(usize),
+    Group(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SecDrag {
+    pub(super) src: SecSrc,
+    pub(super) down: (i32, i32), // client px
+    pub(super) cur: (i32, i32),
+    pub(super) active: bool,
+}
+
+/// Where a drop lands: an app to a new place, or a group to the place of the group at `items[to]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SecDrop {
+    App(crate::start_pins::Dest),
+    Group(usize),
+}
+
+/// The feedback for a drop, in layout px (logical, relative to the list's top): an insertion bar or a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SecMark {
+    Bar { x: i32, top: i32, bottom: i32 },
+    Box { left: i32, top: i32, right: i32, bottom: i32 },
+}
+
+/// The drop target under `pt` (layout px) for `src` among the sections `nodes`; `group_len(item)` gives a group's size.
+/// Tile on a group tile: before/after it. Tile on a heading: the end of that group. Tile on a loose tile: the middle
+/// 40 % makes a new group with it, the sides place it loose before/after. Tile on the Pinned heading: loose, at the end.
+/// Group on another group's heading or tiles: that group's place. Anything else: None.
+pub(super) fn section_drop(nodes: &[StartNode], src: SecSrc, from: Option<crate::start_pins::AppRef>, items: usize, group_len: impl Fn(usize) -> usize, pt: (i32, i32)) -> Option<(SecDrop, SecMark)> {
+    use crate::start_pins::{AppRef, Dest};
+    let inside = |l: i32, t: i32, r: i32, b: i32| pt.0 >= l && pt.0 < r && pt.1 >= t && pt.1 < b;
+    for n in nodes {
+        match (*n).clone() {
+            StartNode::SectionTile { src: at, left, top, right, bottom, .. } if inside(left, top, right, bottom) => {
+                let (w, rel) = (right - left, pt.0 - left);
+                let first_half = rel < w / 2;
+                return match (src, at) {
+                    (SecSrc::Group(gi), AppRef::Member(g, _)) if g != gi => Some((SecDrop::Group(g), group_box(nodes, g)?)),
+                    (SecSrc::Group(_), _) => None,
+                    (SecSrc::Tile(_), AppRef::Member(g, m)) => {
+                        let to = if first_half { m } else { m + 1 };
+                        Some((SecDrop::App(Dest::InGroup(g, to)), SecMark::Bar { x: if first_half { left } else { right }, top, bottom }))
+                    }
+                    (SecSrc::Tile(_), AppRef::Loose(i)) => {
+                        if from != Some(AppRef::Loose(i)) && rel >= w * 3 / 10 && rel <= w * 7 / 10 {
+                            Some((SecDrop::App(Dest::NewGroupWith(i)), SecMark::Box { left, top, right, bottom }))
+                        } else {
+                            let to = if first_half { i } else { i + 1 };
+                            Some((SecDrop::App(Dest::Loose(to)), SecMark::Bar { x: if first_half { left } else { right }, top, bottom }))
+                        }
+                    }
+                };
+            }
+            StartNode::GroupHeader { item, left, top, right, bottom, .. } if inside(left, top, right, bottom) => {
+                return match src {
+                    SecSrc::Tile(_) => Some((SecDrop::App(Dest::InGroup(item, group_len(item))), SecMark::Box { left, top, right, bottom })),
+                    SecSrc::Group(gi) if gi != item => Some((SecDrop::Group(item), SecMark::Box { left, top, right, bottom })),
+                    SecSrc::Group(_) => None,
+                };
+            }
+            StartNode::SectionHeader { top, bottom, .. } if matches!(src, SecSrc::Tile(_)) && pt.1 >= top && pt.1 < bottom => {
+                return Some((SecDrop::App(Dest::Loose(items)), SecMark::Box { left: 12, top, right: pt.0.max(24), bottom }));
+            }
+            _ => {}
         }
     }
-    (nodes, y)
+    None
+}
+
+/// The heading box of the group at `items[g]`.
+fn group_box(nodes: &[StartNode], g: usize) -> Option<SecMark> {
+    nodes.iter().find_map(|n| match *n {
+        StartNode::GroupHeader { item, left, top, right, bottom, .. } if item == g => Some(SecMark::Box { left, top, right, bottom }),
+        _ => None,
+    })
+}
+
+/// Layout px (logical, the list's coordinates with the scroll) of a point in Start's client px.
+pub(super) fn to_layout(x: i32, y: i32) -> (i32, i32) {
+    let s = SCALE.get();
+    ((x as f32 / s) as i32, (y as f32 / s) as i32 - list_y() + SCROLL_Y.get())
+}
+
+/// The drop under client point (x, y) for the drag `d`, with what is being moved resolved against the current layout.
+pub(super) fn sec_target(w: i32, d: SecDrag, x: i32, y: i32) -> Option<(SecDrop, SecMark)> {
+    use crate::start_pins::StartItem;
+    let layout = start_layout(w);
+    let pins = PIN_LAYOUT.lock().unwrap().clone();
+    let from = match d.src {
+        SecSrc::Tile(slot) => layout.nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { slot: s, src, .. } if s == slot => Some(src),
+            _ => None,
+        }),
+        SecSrc::Group(_) => None,
+    };
+    if matches!(d.src, SecSrc::Tile(_)) && from.is_none() {
+        return None;
+    }
+    let group_len = |i: usize| match pins.items.get(i) {
+        Some(StartItem::Group { apps, .. }) => apps.len(),
+        _ => 0,
+    };
+    let pt = to_layout(x, y);
+    if pt.1 < SCROLL_Y.get() || pt.1 >= SCROLL_Y.get() + start_vp_h() {
+        return None; // outside the scrolled list (the search field, the footer)
+    }
+    section_drop(&layout.nodes, d.src, from, pins.items.len(), group_len, pt)
+}
+
+/// Ends a sections drag: a click launches the tile; a drop moves the app or the group and saves the pins.
+pub(super) unsafe fn finish_sec_drag(w: i32, d: SecDrag, x: i32, y: i32) -> bool {
+    use crate::start_pins::AppRef;
+    if !d.active {
+        if let SecSrc::Tile(slot) = d.src {
+            if let Some(path) = pin_slots().get(slot).cloned() {
+                launch_path(&path);
+                return true; // close Start
+            }
+        }
+        return false;
+    }
+    let Some((drop, _)) = sec_target(w, d, x, y) else { return false };
+    let from: Option<AppRef> = match d.src {
+        SecSrc::Tile(slot) => start_layout(w).nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { slot: s, src, .. } if s == slot => Some(src),
+            _ => None,
+        }),
+        SecSrc::Group(_) => None,
+    };
+    let mut layout = PIN_LAYOUT.lock().unwrap();
+    let changed = match (drop, d.src, from) {
+        (SecDrop::App(dest), SecSrc::Tile(_), Some(from)) => layout.move_app(from, dest, default_group_name()),
+        (SecDrop::Group(to), SecSrc::Group(gi), _) => layout.reorder_top(gi, to),
+        _ => false,
+    };
+    if changed {
+        save_pins(&layout);
+    }
+    false
+}
+
+/// The Pinned section in the sections style, from logical `y`: loose apps in a full-width grid, then the groups as
+/// masonry columns, `per_group` tiles wide each (as many columns as `cols` tiles hold), every group under its heading.
+/// Returns the nodes and the `y` under them; slots are numbered as in `slots_of` (loose first, then groups in order).
+pub(super) fn section_nodes(layout: &crate::start_pins::PinLayout, w: i32, cols: usize, per_group: usize, mut y: i32) -> (Vec<StartNode>, i32) {
+    use crate::start_pins::{AppRef, StartItem};
+    let cols = cols.max(1);
+    let per_group = per_group.clamp(1, cols);
+    let tw = (w - 24) / cols as i32;
+    let mut nodes = Vec::new();
+    let mut slot = 0;
+    // loose pins: the whole width
+    let loose: Vec<usize> = (0..layout.items.len()).filter(|&i| matches!(layout.items[i], StartItem::App(_))).collect();
+    for (k, &item) in loose.iter().enumerate() {
+        let (c, row) = ((k % cols) as i32, (k / cols) as i32);
+        nodes.push(StartNode::SectionTile { slot, src: AppRef::Loose(item), left: 12 + c * tw, top: y + row * PIN_H, right: 12 + (c + 1) * tw, bottom: y + (row + 1) * PIN_H });
+        slot += 1;
+    }
+    y += loose.len().div_ceil(cols) as i32 * PIN_H;
+    if !loose.is_empty() {
+        y += GROUP_GAP;
+    }
+    // groups: masonry columns
+    let groups: Vec<(usize, &String, &Vec<String>)> = layout
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| if let StartItem::Group { name, apps } = it { Some((i, name, apps)) } else { None })
+        .collect();
+    let gcols = (cols / per_group).max(1);
+    let col_w = per_group as i32 * tw;
+    let heights: Vec<i32> = groups.iter().map(|g| GROUP_HEAD_H + g.2.len().div_ceil(per_group) as i32 * PIN_H).collect();
+    let places = masonry(&heights, gcols);
+    let mut bottom = y;
+    for ((item, name, apps), (c, top)) in groups.iter().zip(places) {
+        let (left, top) = (12 + c as i32 * col_w, y + top);
+        nodes.push(StartNode::GroupHeader { item: *item, label: (*name).clone(), left, top, right: left + col_w, bottom: top + GROUP_HEAD_H });
+        for m in 0..apps.len() {
+            let (cc, row) = ((m % per_group) as i32, (m / per_group) as i32);
+            let t = top + GROUP_HEAD_H + row * PIN_H;
+            nodes.push(StartNode::SectionTile { slot, src: AppRef::Member(*item, m), left: left + cc * tw, top: t, right: left + (cc + 1) * tw, bottom: t + PIN_H });
+            slot += 1;
+        }
+        bottom = bottom.max(top + GROUP_HEAD_H + apps.len().div_ceil(per_group) as i32 * PIN_H);
+    }
+    (nodes, bottom)
 }
 
 pub(super) fn start_vp_bottom() -> i32 {
@@ -212,7 +424,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         }
         y += START_HEADER_H;
         if sections {
-            let (more, bottom) = section_nodes(&pins, w, cols, y);
+            let (more, bottom) = section_nodes(&pins, w, cols, group_tiles(), y);
             nodes.extend(more);
             y = bottom;
         } else {
@@ -1260,7 +1472,7 @@ mod layout_tests {
 
     #[test]
     fn columns_come_from_the_choice() {
-        assert_eq!((cols_for(0), cols_for(4), cols_for(8), cols_for(3), cols_for(9)), (6, 4, 8, 6, 6));
+        assert_eq!((cols_for(0), cols_for(4), cols_for(12), cols_for(3), cols_for(13)), (6, 4, 12, 6, 6));
     }
 
     #[test]
@@ -1268,19 +1480,19 @@ mod layout_tests {
         let layout = PinLayout::parse(SAMPLE);
         let slots = slots_of(&layout);
         assert_eq!(slots, ["C:\\a.exe", "C:\\b.exe", "C:\\t1.exe", "C:\\t2.exe", "C:\\t3.exe", "shell:AppsFolder\\Spotify!App", "C:\\m2.exe"]);
-        let (nodes, bottom) = section_nodes(&layout, 560, 2, 0);
+        let (nodes, bottom) = section_nodes(&layout, 560, 2, 2, 0);
         let heads: Vec<&str> = nodes.iter().filter_map(|n| if let StartNode::GroupHeader { label, .. } = n { Some(label.as_str()) } else { None }).collect();
         assert_eq!(heads, ["Tools", "Music"]);
         let tiles: Vec<usize> = nodes.iter().filter_map(|n| if let StartNode::SectionTile { slot, .. } = n { Some(*slot) } else { None }).collect();
         assert_eq!(tiles, (0..7).collect::<Vec<_>>(), "every slot once, in order");
-        // 2 columns: loose 1 row, Tools 2 rows, Music 1 row, plus two headings
-        assert_eq!(bottom, 4 * PIN_H + 2 * (LETTER_H + 6));
+        // one group column: loose 1 row, Tools 2 rows, Music 1 row, two headings, a gap after the loose pins and Tools
+        assert_eq!(bottom, 4 * PIN_H + 2 * GROUP_HEAD_H + 2 * GROUP_GAP);
     }
 
     #[test]
     fn arrows_follow_the_tiles_across_sections() {
         let layout = PinLayout::parse(SAMPLE);
-        let (nodes, _) = section_nodes(&layout, 560, 2, 0);
+        let (nodes, _) = section_nodes(&layout, 560, 2, 2, 0);
         assert_eq!(section_step(&nodes, 0, VK_RIGHT), Some(1));
         assert_eq!(section_step(&nodes, 0, VK_DOWN), Some(2), "into Tools under its heading");
         assert_eq!(section_step(&nodes, 3, VK_DOWN), Some(4), "the short last row of Tools");
@@ -1296,5 +1508,111 @@ mod layout_tests {
         assert_eq!(names.len(), 1);
         assert_eq!(names.get("c:\\a.exe").map(String::as_str), Some("OneNote"));
         assert_eq!(parse_names(&serialize_names(&names)), names);
+    }
+
+    #[test]
+    fn masonry_fills_the_shortest_column() {
+        assert_eq!(masonry(&[100, 50, 30, 80], 2), [(0, 0), (1, 0), (1, 60), (1, 100)]);
+        assert_eq!(masonry(&[10, 10, 10], 3), [(0, 0), (1, 0), (2, 0)]);
+        assert_eq!(masonry(&[10, 10], 1), [(0, 0), (0, 20)]);
+    }
+
+    fn many_groups() -> PinLayout {
+        let mut t = String::from("C:\\loose.exe\n");
+        for (g, n) in [("A", 7), ("B", 2), ("C", 5), ("D", 3), ("E", 9), ("F", 1 + 1)] {
+            t.push_str(&format!("[{g}]\n"));
+            for k in 0..n {
+                t.push_str(&format!("  C:\\{g}{k}.exe\n"));
+            }
+        }
+        PinLayout::parse(&t)
+    }
+
+    #[test]
+    fn masonry_columns_stay_inside_the_panel_without_overlaps() {
+        let layout = many_groups();
+        let (w, cols, per) = (1200, 12, 4);
+        let (nodes, bottom) = section_nodes(&layout, w, cols, per, 0);
+        let rects: Vec<(i32, i32, i32, i32)> = nodes
+            .iter()
+            .filter_map(|n| match *n {
+                StartNode::SectionTile { left, top, right, bottom, .. } | StartNode::GroupHeader { left, top, right, bottom, .. } => Some((left, top, right, bottom)),
+                _ => None,
+            })
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            assert!(a.0 >= 12 && a.2 <= w - 12 && a.3 <= bottom, "inside: {a:?}");
+            for b in &rects[i + 1..] {
+                assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1, "{a:?} overlaps {b:?}");
+            }
+        }
+        let lefts: std::collections::BTreeSet<i32> = nodes.iter().filter_map(|n| if let StartNode::GroupHeader { left, .. } = *n { Some(left) } else { None }).collect();
+        assert_eq!(lefts.len(), 3, "12 columns of 4-tile groups: three group columns");
+        assert_eq!(slots_of(&layout).len(), nodes.iter().filter(|n| matches!(n, StartNode::SectionTile { .. })).count());
+    }
+
+    #[test]
+    fn up_and_down_stay_in_the_group_column() {
+        let layout = many_groups();
+        let (nodes, _) = section_nodes(&layout, 1200, 8, 4, 0);
+        let tile = |slot: usize| nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { slot: s, left, top, .. } if s == slot => Some((left, top)),
+            _ => None,
+        }).unwrap();
+        // slot 1 is A's first app (column 0); down goes to A's next row, same column
+        let down = section_step(&nodes, 1, VK_DOWN).unwrap();
+        assert_eq!(tile(down).0, tile(1).0);
+        assert!(tile(down).1 > tile(1).1);
+        // B's first app (column 1, top row): up leaves the groups for the loose pin above
+        let b0 = 1 + 7;
+        assert!(tile(b0).0 > tile(1).0, "B sits in the second column");
+        assert_eq!(section_step(&nodes, b0, VK_UP), Some(0));
+    }
+
+    #[test]
+    fn drops_land_where_the_pointer_says() {
+        use crate::start_pins::{AppRef, Dest};
+        // items: 0 a, 1 [Tools t1 t2 t3], 2 [Music spotify m2], 3 b
+        let layout = PinLayout::parse(SAMPLE);
+        let (mut nodes, _) = section_nodes(&layout, 560, 2, 2, 0);
+        nodes.insert(0, StartNode::SectionHeader { text: "Pinned", top: -34, bottom: 0 });
+        let len = |i: usize| match layout.items.get(i) {
+            Some(crate::start_pins::StartItem::Group { apps, .. }) => apps.len(),
+            _ => 0,
+        };
+        let tile = |r: AppRef| nodes.iter().find_map(|n| match *n {
+            StartNode::SectionTile { src, left, top, right, bottom, .. } if src == r => Some((left, top, right, bottom)),
+            _ => None,
+        }).unwrap();
+        let head = |g: usize| nodes.iter().find_map(|n| match *n {
+            StartNode::GroupHeader { item, left, top, right, bottom, .. } if item == g => Some((left, top, right, bottom)),
+            _ => None,
+        }).unwrap();
+        let at = |r: (i32, i32, i32, i32), fx: f32| (r.0 + ((r.2 - r.0) as f32 * fx) as i32, (r.1 + r.3) / 2);
+        let t1 = SecSrc::Tile(2);
+        let from = Some(AppRef::Member(1, 0));
+        let drop = |src: SecSrc, from: Option<AppRef>, pt: (i32, i32)| section_drop(&nodes, src, from, layout.items.len(), len, pt).map(|d| d.0);
+
+        // onto another group's tile: before or after it
+        let m2 = tile(AppRef::Member(2, 1));
+        assert_eq!(drop(t1, from, at(m2, 0.2)), Some(SecDrop::App(Dest::InGroup(2, 1))));
+        assert_eq!(drop(t1, from, at(m2, 0.8)), Some(SecDrop::App(Dest::InGroup(2, 2))));
+        // onto a heading: the end of that group
+        assert_eq!(drop(t1, from, at(head(2), 0.5)), Some(SecDrop::App(Dest::InGroup(2, 2))));
+        // onto a loose app: the middle starts a group, the sides place it loose
+        let a = tile(AppRef::Loose(0));
+        assert_eq!(drop(t1, from, at(a, 0.5)), Some(SecDrop::App(Dest::NewGroupWith(0))));
+        assert_eq!(drop(t1, from, at(a, 0.9)), Some(SecDrop::App(Dest::Loose(1))));
+        // a loose app over its own middle does not group with itself
+        assert_eq!(drop(SecSrc::Tile(0), Some(AppRef::Loose(0)), at(a, 0.5)), Some(SecDrop::App(Dest::Loose(1))));
+        // onto the Pinned heading: loose, at the end
+        assert_eq!(drop(t1, from, (100, -10)), Some(SecDrop::App(Dest::Loose(4))));
+        // a group by its heading onto another group, never onto itself or a loose app
+        assert_eq!(drop(SecSrc::Group(1), None, at(head(2), 0.5)), Some(SecDrop::Group(2)));
+        assert_eq!(drop(SecSrc::Group(1), None, at(m2, 0.5)), Some(SecDrop::Group(2)));
+        assert_eq!(drop(SecSrc::Group(1), None, at(head(1), 0.5)), None);
+        assert_eq!(drop(SecSrc::Group(1), None, at(a, 0.5)), None);
+        // empty space below everything
+        assert_eq!(drop(t1, from, (100, 10_000)), None);
     }
 }

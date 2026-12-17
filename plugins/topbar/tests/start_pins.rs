@@ -1,7 +1,7 @@
 #[path = "../src/start_pins.rs"]
 mod start_pins;
 
-use start_pins::{DropAction, PinLayout, StartItem, classify_drop, reorder_index};
+use start_pins::{AppRef, Dest, DropAction, PinLayout, StartItem, classify_drop, reorder_index};
 
 #[test]
 fn round_trip_parse_and_serialize_preserves_order_and_groups() {
@@ -306,4 +306,70 @@ fn parse_with_default_uses_custom_fallback_group_name() {
             apps: vec![r"C:\A.lnk".into(), r"C:\B.lnk".into()],
         }]
     );
+}
+
+
+fn sample() -> PinLayout {
+    // 0 a, 1 [G: g1 g2 g3], 2 b, 3 [H: h1 h2]
+    PinLayout::parse("a\n[G]\n  g1\n  g2\n  g3\nb\n[H]\n  h1\n  h2\n")
+}
+
+fn text(l: &PinLayout) -> String {
+    l.serialize().replace('\n', "|")
+}
+
+#[test]
+fn move_app_reorders_inside_a_group() {
+    let mut l = sample();
+    assert!(l.move_app(AppRef::Member(1, 0), Dest::InGroup(1, 3), "New"));
+    assert_eq!(text(&l), "a|[G]|  g2|  g3|  g1|b|[H]|  h1|  h2");
+    assert!(!l.move_app(AppRef::Member(1, 0), Dest::InGroup(1, 1), "New"), "its own spot: nothing to do");
+}
+
+#[test]
+fn move_app_carries_an_app_to_another_group() {
+    let mut l = sample();
+    assert!(l.move_app(AppRef::Member(1, 1), Dest::InGroup(3, 1), "New"));
+    assert_eq!(text(&l), "a|[G]|  g1|  g3|b|[H]|  h1|  g2|  h2");
+}
+
+#[test]
+fn move_app_takes_a_loose_pin_into_a_group_after_it() {
+    let mut l = sample();
+    // removing items[0] shifts H from 3 to 2
+    assert!(l.move_app(AppRef::Loose(0), Dest::InGroup(3, 0), "New"));
+    assert_eq!(text(&l), "[G]|  g1|  g2|  g3|b|[H]|  a|  h1|  h2");
+}
+
+#[test]
+fn move_app_ungroups_and_dissolves_a_two_app_group() {
+    let mut l = sample();
+    assert!(l.move_app(AppRef::Member(3, 0), Dest::Loose(0), "New"));
+    // H kept only h2: it becomes a loose pin where the group was
+    assert_eq!(text(&l), "h1|a|[G]|  g1|  g2|  g3|b|h2");
+}
+
+#[test]
+fn move_app_starts_a_new_group_on_a_loose_app() {
+    let mut l = sample();
+    assert!(l.move_app(AppRef::Member(1, 2), Dest::NewGroupWith(2), "New group"));
+    assert_eq!(text(&l), "a|[G]|  g1|  g2|[New group]|  b|  g3|[H]|  h1|  h2");
+    let mut l = sample();
+    assert!(l.move_app(AppRef::Loose(0), Dest::NewGroupWith(2), "New group"), "a loose pin onto a later loose pin");
+    assert_eq!(text(&l), "[G]|  g1|  g2|  g3|[New group]|  b|  a|[H]|  h1|  h2");
+}
+
+#[test]
+fn move_app_refuses_stale_or_pointless_moves() {
+    let mut l = sample();
+    let before = text(&l);
+    assert!(!l.move_app(AppRef::Loose(0), Dest::Loose(1), "N"));
+    assert!(!l.move_app(AppRef::Loose(0), Dest::NewGroupWith(0), "N"));
+    assert!(!l.move_app(AppRef::Loose(1), Dest::Loose(0), "N"), "items[1] is a group, not an app");
+    assert!(!l.move_app(AppRef::Member(1, 9), Dest::Loose(0), "N"));
+    assert!(!l.move_app(AppRef::Loose(0), Dest::InGroup(2, 0), "N"), "items[2] is an app, not a group");
+    assert!(!l.move_app(AppRef::Loose(0), Dest::NewGroupWith(1), "N"), "a group is no target for a new group");
+    assert_eq!(text(&l), before);
+    assert!(l.move_app(AppRef::Loose(0), Dest::Loose(4), "N"), "to the end");
+    assert_eq!(text(&l), "[G]|  g1|  g2|  g3|b|[H]|  h1|  h2|a");
 }

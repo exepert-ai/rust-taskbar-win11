@@ -584,6 +584,11 @@ fn subtle_hover() -> u32 {
     if style().light() { mix(pal().bg, pal().dim, 0.09) } else { mix(pal().bg, pal().text, 0.06) }
 }
 
+/// A COLORREF (0x00BBGGRR) as the RGB part of a GDI+ ARGB colour.
+fn rgb_of(c: u32) -> u32 {
+    (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
+}
+
 unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, apps: &[AppEntry], card: u32, f_small: HFONT, f_txt: HFONT, px: i32) {
     match item {
         crate::start_pins::StartItem::App(path) => {
@@ -697,6 +702,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let f = filtered();
     let pin_items = PIN_LAYOUT.lock().unwrap().items.clone();
     let slots = if sections_mode() { pin_slots() } else { Vec::new() };
+    let sec_drag = SEC_DRAG.get().filter(|d| d.active);
     let drop_preview = active_drag.and_then(|d| pin_drop_preview(w, d));
     let apps = APPS.lock().unwrap();
 
@@ -726,22 +732,31 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 text(dc, heading, rc, pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
-            StartNode::GroupHeader { label, top, bottom } => {
-                let rc = start_node_rect(24, *top + 4, w - 24, *bottom, sy);
+            StartNode::GroupHeader { item, label, left, top, right, bottom } => {
+                let rc = start_node_rect(*left + 12, *top + 4, *right - 8, *bottom, sy);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
+                let held = sec_drag.is_some_and(|d| d.src == SecSrc::Group(*item));
+                if sec_drag.is_none() {
+                    let hit = start_node_rect(*left + 4, *top + 2, *right - 4, *bottom - 2, sy);
+                    glow(dc, 6_000_000 + *item as i32, over == Some(Act::GroupHead(*item)), hit, pal().bg, hov, sc(6));
+                }
                 SelectObject(dc, f_label);
-                text(dc, label, rc, mix(pal().dim, pal().text, 0.6), DT_LEFT);
+                text(dc, label, rc, if held { mix(pal().dim, pal().bg, 0.5) } else { mix(pal().dim, pal().text, 0.6) }, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
-            StartNode::SectionTile { slot, left, top, right, bottom } => {
+            StartNode::SectionTile { slot, left, top, right, bottom, .. } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
                     continue;
                 }
                 let Some(path) = slots.get(*slot) else { continue };
                 let box_rc = tile_inset(rc);
+                if sec_drag.is_some_and(|d| d.src == SecSrc::Tile(*slot)) {
+                    fill_outline_alpha(dc, box_rc, 0x1000_0000 | rgb_of(pal().text), 0x5000_0000 | rgb_of(pal().text), 1.0, sc(8));
+                    continue;
+                }
                 let sel = *slot == SEL.get();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if sel {
@@ -861,6 +876,22 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         }
     }
 
+    if let Some(d) = sec_drag {
+        if let Some((_, mark)) = sec_target(w, d, d.cur.0, d.cur.1) {
+            let ac = rgb_of(pal().accent);
+            match mark {
+                SecMark::Bar { x, top, bottom } => {
+                    let rc = start_node_rect(x, top + 8, x, bottom - 8, sy);
+                    fill(dc, RECT { left: rc.left - sc(2), right: rc.left + sc(2).max(1), ..rc }, pal().accent, sc(2));
+                }
+                SecMark::Box { left, top, right, bottom } => {
+                    let rc = start_node_rect(left, top, right, bottom, sy);
+                    fill_outline_alpha(dc, inset(rc, sc(3)), 0x2600_0000 | ac, 0xCC00_0000 | ac, sc(2).max(1) as f32, sc(8));
+                }
+            }
+        }
+    }
+
     RestoreDC(dc, saved);
 
     // Footer: power buttons and hint line
@@ -894,6 +925,34 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     // Open Pinned Group overlay card + 140ms ease() expand animation
     if q.is_empty() {
         paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, px, active_drag);
+    }
+
+    // sections style: the held tile, or the held group's name, follows the pointer
+    if let Some(d) = sec_drag {
+        match d.src {
+            SecSrc::Tile(slot) => {
+                if let Some(path) = slots.get(slot) {
+                    let (gw, gh) = (sc(86), sc(PIN_H));
+                    let ghost = RECT { left: d.cur.0 - gw / 2, top: d.cur.1 - gh / 2, right: d.cur.0 + gw / 2, bottom: d.cur.1 + gh / 2 };
+                    fill_alpha(dc, RECT { left: ghost.left - sc(2), top: ghost.top + sc(4), right: ghost.right + sc(2), bottom: ghost.bottom + sc(8) }, 0x5500_0000, sc(12));
+                    surface(dc, ghost, mix(card, pal().accent, 0.14), sc(10));
+                    draw_pin_tile(dc, ghost, &crate::start_pins::StartItem::App(path.clone()), &apps, card, f_small, f_txt, px);
+                }
+            }
+            SecSrc::Group(item) => {
+                let name = pin_items.get(item).and_then(|it| match it {
+                    crate::start_pins::StartItem::Group { name, .. } => Some(name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    let chip = RECT { left: d.cur.0 - sc(90), top: d.cur.1 - sc(16), right: d.cur.0 + sc(90), bottom: d.cur.1 + sc(16) };
+                    fill_alpha(dc, RECT { top: chip.top + sc(3), bottom: chip.bottom + sc(6), ..chip }, 0x5500_0000, sc(12));
+                    surface(dc, chip, mix(card, pal().accent, 0.18), sc(10));
+                    SelectObject(dc, f_txt);
+                    text(dc, &name, chip, pal().text, DT_CENTER);
+                }
+            }
+        }
     }
 
     // Floating ghost tile for active drag-and-drop
