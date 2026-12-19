@@ -1,12 +1,13 @@
 // NTFS MFT reader shared by rs-du (console) and wiztree (GUI).
 use std::{collections::HashMap, mem::size_of, ptr};
-use crate::{t, tf};
+use crate::tf;
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
 
 pub const MASK: u64 = 0xFFFF_FFFF_FFFF;
 pub const ROOT: u32 = 5;
 
-pub struct Rec { pub parent: u32, pub name: String, pub dir: bool, pub alloc: u64, pub logical: u64 }
+/// One file or folder. The name is a `Box<str>` (8 bytes less than a String, 16 M times on a big drive).
+pub struct Rec { pub parent: u32, pub name: Box<str>, pub dir: bool, pub alloc: u64, pub logical: u64 }
 
 pub fn rd(b: &[u8], o: usize, n: usize) -> Option<u64> {
     let s = b.get(o..o.checked_add(n)?)?;
@@ -68,7 +69,7 @@ pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
     if flags & 1 == 0 { return None; }
     let used = (rd(b, 0x18, 4)? as usize).min(b.len());
     let mut o = rd(b, 0x14, 2)? as usize;
-    let (mut name, mut parent, mut ns) = (None::<String>, 0u32, 2u64);
+    let (mut name, mut parent, mut ns) = (None::<Box<str>>, 0u32, 2u64);
     let (mut alloc, mut logical) = (0u64, 0u64);
     while o + 8 <= used {
         let ty = rd(b, o, 4)?;
@@ -81,13 +82,19 @@ pub fn parse(b: &mut [u8]) -> Option<(u64, Rec)> {
             if name.is_none() || (ns == 2 && n != 2) { // prefer a non-DOS name
                 let nl = rd(b, c + 0x40, 1)? as usize;
                 let u16s: Vec<u16> = (0..nl).map(|i| rd(b, c + 0x42 + 2 * i, 2).unwrap_or(0) as u16).collect();
-                name = Some(String::from_utf16_lossy(&u16s));
+                name = Some(String::from_utf16_lossy(&u16s).into_boxed_str());
                 parent = (rd(b, c, 8)? & MASK) as u32;
                 ns = n;
             }
         } else if ty == 0x80 {
             if !nonres { logical += rd(b, o + 0x10, 4)?; }
-            else if rd(b, o + 0x10, 8)? == 0 { alloc += rd(b, o + 0x28, 8)?; logical += rd(b, o + 0x30, 8)?; }
+            else if rd(b, o + 0x10, 8)? == 0 {
+                // A sparse or compressed stream's allocated size spans its holes too (the USN journal's $J claimed
+                // 139 GB of a C: that holds 40 MB of it): the clusters really in use come after the header, at 0x40.
+                let packed = rd(b, o + 0x0C, 2)? & 0x8001 != 0;
+                alloc += if packed { rd(b, o + 0x40, 8)? } else { rd(b, o + 0x28, 8)? };
+                logical += rd(b, o + 0x30, 8)?;
+            }
         }
         o += len;
     }
@@ -115,38 +122,48 @@ pub fn scan(drive: char) -> Result<HashMap<u32, Rec>, String> {
     let mut n = 0u32;
     let ok = unsafe { DeviceIoControl(h, FSCTL_GET_NTFS_VOLUME_DATA, ptr::null(), 0, &mut vd as *mut _ as _, size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32, &mut n, ptr::null_mut()) };
     if ok == 0 { return Err(tf!("{0}: не NTFS (код {1})", "{0}: is not NTFS (error {1})", ja: "{0}: は NTFS ではありません (エラー {1})", pt: "{0}: não é NTFS (erro {1})", zh: "{0}: 不是 NTFS（错误 {1}）", es: "{0}: no es NTFS (error {1})", de: "{0}: ist nicht NTFS (Fehler {1})", tr: "{0}: NTFS değil (hata {1})", tw: "{0}: 不是 NTFS（錯誤 {1}）", drive, unsafe { GetLastError() })); }
-    let (rs, cl) = (vd.BytesPerFileRecordSegment as usize, vd.BytesPerCluster as u64);
-    // Record 0 is $MFT itself: its data runs say where the whole table lives, then we read it in big chunks.
-    let mut out = vec![0u8; 12 + rs];
-    let inp = NTFS_FILE_RECORD_INPUT_BUFFER { FileReferenceNumber: 0 };
-    let ok = unsafe { DeviceIoControl(h, FSCTL_GET_NTFS_FILE_RECORD, &inp as *const _ as _, size_of::<NTFS_FILE_RECORD_INPUT_BUFFER>() as u32, out.as_mut_ptr() as _, out.len() as u32, &mut n, ptr::null_mut()) };
-    if ok == 0 { return Err(tf!("не удалось прочитать запись $MFT, код {0}", "cannot read the $MFT record, error {0}", ja: "$MFT レコードを読めません、エラー {0}", pt: "não foi possível ler o registro $MFT, erro {0}", zh: "无法读取 $MFT 记录，错误 {0}", es: "no se puede leer el registro de $MFT, error {0}", de: "Der $MFT-Eintrag kann nicht gelesen werden, Fehler {0}", tr: "$MFT kaydı okunamadı, hata {0}", tw: "無法讀取 $MFT 記錄，錯誤 {0}", unsafe { GetLastError() })); }
-    let rec0 = out[12..12 + rs].to_vec();
-    // the ioctl already hands back a record with the fixups undone (raw reads below do not)
-    let runs = data_runs(&rec0).ok_or_else(|| t!("в записи $MFT нет потоков $DATA", "no $DATA runs in the $MFT record", ja: "$MFT レコードに $DATA のランがありません", pt: "não há runs $DATA no registro $MFT", zh: "$MFT 记录里没有 $DATA 数据运行", es: "el registro de $MFT no tiene tramos de $DATA", de: "keine $DATA-Läufe im $MFT-Eintrag", tr: "$MFT kaydında $DATA akışı yok", tw: "$MFT 記錄中沒有 $DATA 資料區段").to_string())?;
-    let mut left = vd.MftValidDataLength as u64; // bytes of the table still to read
-    let mut recs = HashMap::with_capacity(left as usize / rs / 2);
-    let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
+    // The whole table, in big chunks. A fragmented $MFT lists where it lies in more records than record 0 (through
+    // its $ATTRIBUTE_LIST): reading record 0's own list alone saw 14 of 26.6 million records on a 25 GB MFT.
+    let rs = (vd.BytesPerFileRecordSegment as usize).max(1);
+    // Room for most slots up front: growing the table half way keeps the old and the new one at once.
+    let mut recs = HashMap::with_capacity(vd.MftValidDataLength as usize / rs * 5 / 8);
     let (mut seen, mut magic) = (0u32, 0u32);
-    for (lcn, clusters) in runs {
-        let mut len = (clusters * cl).min(left);
-        left -= len;
-        if lcn == 0 { idx += (len / rs as u64) as u32; continue; } // sparse hole
-        let mut pos = (lcn * cl) as i64;
-        while len > 0 {
-            let want = len.min(buf.len() as u64) as usize;
-            let mut got = 0u32;
-            let ok = unsafe { SetFilePointerEx(h, pos, ptr::null_mut(), FILE_BEGIN) != 0 && ReadFile(h, buf.as_mut_ptr() as _, want as u32, &mut got, ptr::null_mut()) != 0 };
-            if !ok || got as usize != want { return Err(tf!("не удалось прочитать MFT на байте {0}, код {1}", "reading the MFT failed at byte {0}, error {1}", ja: "バイト {0} で MFT を読めません、エラー {1}", pt: "falha ao ler a MFT no byte {0}, erro {1}", zh: "读取 MFT 在字节 {0} 处失败，错误 {1}", es: "falló la lectura de la MFT en el byte {0}, error {1}", de: "Lesen der MFT bei Byte {0} fehlgeschlagen, Fehler {1}", tr: "MFT okuması {0} bayt konumunda başarısız, hata {1}", tw: "讀取 MFT 時在位元組 {0} 處失敗，錯誤 {1}", pos, unsafe { GetLastError() })); }
-            for c in buf[..want].chunks_exact_mut(rs) {
-                seen += 1;
-                magic += (&c[..4] == b"FILE") as u32;
-                if let Some((base, r)) = parse(c) { merge(&mut recs, if base == 0 { idx } else { base as u32 }, r); }
-                idx += 1;
-            }
-            pos += want as i64;
-            len -= want as u64;
+    // Records are parsed on every core, a slice of the chunk each, then merged here in order.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let read = read_chunks(h, 16 << 20, |first, buf, rs| {
+        let per = (buf.len() / rs).div_ceil(threads).max(1) * rs;
+        let parts: Vec<(u32, Vec<(u32, Rec)>)> = std::thread::scope(|s| {
+            let jobs: Vec<_> = buf
+                .chunks_mut(per)
+                .enumerate()
+                .map(|(ci, part)| {
+                    s.spawn(move || {
+                        let start = first + (ci * per / rs) as u32;
+                        let mut magic = 0u32;
+                        let got = part
+                            .chunks_exact_mut(rs)
+                            .enumerate()
+                            .filter_map(|(i, c)| {
+                                magic += (&c[..4] == b"FILE") as u32;
+                                let (base, r) = parse(c)?;
+                                Some((if base == 0 { start + i as u32 } else { base as u32 }, r))
+                            })
+                            .collect();
+                        (magic, got)
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
+        });
+        seen += (buf.len() / rs) as u32;
+        for (m, got) in parts {
+            magic += m;
+            for (id, r) in got { merge(&mut recs, id, r); }
         }
+    });
+    if let Err(e) = read {
+        unsafe { CloseHandle(h) };
+        return Err(e);
     }
     unsafe { CloseHandle(h) };
     recs.retain(|_, r| !r.name.is_empty()); // no $FILE_NAME anywhere (e.g. attribute list in a record we never saw)
@@ -158,8 +175,8 @@ pub fn path_of(recs: &HashMap<u32, Rec>, mut id: u32, drive: char) -> (String, u
     let mut parts = vec![];
     for _ in 0..128 {
         if id == ROOT { break; }
-        let Some(r) = recs.get(&id) else { parts.push("?".into()); break };
-        parts.push(r.name.clone());
+        let Some(r) = recs.get(&id) else { parts.push("?".to_string()); break };
+        parts.push(r.name.to_string());
         id = r.parent;
     }
     let d = parts.len();
@@ -437,7 +454,7 @@ mod meta_tests {
         si[0x08..0x10].copy_from_slice(&ft.to_le_bytes());
         si[0x20..0x24].copy_from_slice(&0x22u32.to_le_bytes()); // hidden | archive
         attr(&mut b, 0x10, 0, &si);
-        let name: Vec<u16> = "IC AKMAL ALIF.pdf".encode_utf16().collect();
+        let name: Vec<u16> = "IC ALEX TAN.pdf".encode_utf16().collect();
         let mut fname = vec![0u8; 0x42 + 2 * name.len()];
         fname[..8].copy_from_slice(&77u64.to_le_bytes()); // parent record 77
         fname[0x40] = name.len() as u8;
@@ -456,7 +473,7 @@ mod meta_tests {
     fn a_record_gives_its_name_size_date_and_attributes() {
         let mut b = record_bytes();
         let m = parse_meta(&mut b, true).unwrap();
-        assert_eq!(m.name.as_deref(), Some("IC AKMAL ALIF.pdf"));
+        assert_eq!(m.name.as_deref(), Some("IC ALEX TAN.pdf"));
         assert_eq!(m.parent, 77);
         assert!(!m.dir);
         assert_eq!(m.size, Some(300), "the unnamed stream only");
@@ -466,6 +483,36 @@ mod meta_tests {
         // not in use: nothing
         b[0x16] = 0;
         assert!(parse_meta(&mut b, true).is_none());
+    }
+
+    /// A record whose unnamed `$DATA` is non-resident with these header flags, allocated and in-use bytes.
+    fn nonresident(flags: u16, alloc: u64, in_use: u64) -> Vec<u8> {
+        let mut b = vec![0u8; 1024];
+        b[..4].copy_from_slice(b"FILE");
+        b[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+        b[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+        b[0x18..0x1C].copy_from_slice(&1024u32.to_le_bytes());
+        let o = 0x38;
+        b[o..o + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        b[o + 4..o + 8].copy_from_slice(&0x50u32.to_le_bytes());
+        b[o + 8] = 1; // non-resident, unnamed, first extent (VCN 0)
+        b[o + 0x0C..o + 0x0E].copy_from_slice(&flags.to_le_bytes());
+        b[o + 0x20..o + 0x22].copy_from_slice(&0x48u16.to_le_bytes()); // an empty run list
+        b[o + 0x28..o + 0x30].copy_from_slice(&alloc.to_le_bytes());
+        b[o + 0x30..o + 0x38].copy_from_slice(&alloc.to_le_bytes());
+        b[o + 0x40..o + 0x48].copy_from_slice(&in_use.to_le_bytes());
+        b[o + 0x50..o + 0x54].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn sparse_and_compressed_streams_count_the_clusters_in_use() {
+        let gb = 1u64 << 30;
+        assert_eq!(parse(&mut nonresident(0, 4 * gb, 0)).unwrap().1.alloc, 4 * gb, "a plain stream: its allocation");
+        let journal = parse(&mut nonresident(0x8000, 139 * gb, 40 << 20)).unwrap().1;
+        assert_eq!(journal.alloc, 40 << 20, "sparse: only what is in use");
+        assert_eq!(journal.logical, 139 * gb, "its logical size stays");
+        assert_eq!(parse(&mut nonresident(0x0001, 8 * gb, gb)).unwrap().1.alloc, gb, "compressed: the packed size");
     }
 
     #[test]

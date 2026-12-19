@@ -7,8 +7,8 @@ extern crate winrust_common;
 mod clean;
 use winrust_common::mft::*;
 // Reads the NTFS MFT (see mft.rs), sums sizes up the parent chain, prints the biggest folders and files. Needs admin (raw volume handle).
-// shortcuts: attribute lists / extension records are ignored (very fragmented files are undercounted),
-// folder index sizes are not counted; upgrade if numbers drift from Explorer.
+// Extension records are merged into their file; a sparse or compressed file counts the clusters it uses.
+// shortcut: folder index sizes are not counted; upgrade if numbers drift from Explorer.
 use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Path, PathBuf}};
 
 /// Bytes under `p`, not following symlinks/junctions.
@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn parses_name_parent_sizes() {
         let (_, r) = parse(&mut record()).unwrap();
-        assert_eq!((r.name.as_str(), r.parent, r.dir, r.alloc, r.logical), ("ab", 5, false, 8192, 5000));
+        assert_eq!((&*r.name, r.parent, r.dir, r.alloc, r.logical), ("ab", 5, false, 8192, 5000));
     }
 
     #[test]
