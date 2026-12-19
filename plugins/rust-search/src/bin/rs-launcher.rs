@@ -168,9 +168,31 @@ fn argb(c: Rgb) -> u32 {
     0xff00_0000 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32
 }
 
-/// Asks every drive's service, in drive order; a drive whose service is down or busy is skipped.
-fn ask(q: &str) -> Vec<String> {
-    winrust_common::search::ask_all(q)
+/// Asks every drive's service (common's query language: words, "phrases", ext:, kind:, size:, dm:, in:...); a drive
+/// whose service is down or busy is skipped. Apps first, as the card always had them (Start menu shortcuts, other
+/// shortcuts, programs), the rest in the services' order (match, then place, then how often it was opened), pins first.
+fn ask(q: &str, seq: u64) -> Vec<String> {
+    use winrust_common::search;
+    let parsed = search::parse_typed(q);
+    if !parsed.wants_names() {
+        return Vec::new();
+    }
+    let found = search::ask_all_v2(&parsed, q, &format!("rs-launcher-{}:{seq}", std::process::id()), 100);
+    let mut paths: Vec<String> = found.hits.into_iter().map(|h| h.path).collect();
+    paths.sort_by_key(|p| {
+        let l = p.to_lowercase();
+        if l.ends_with(".lnk") && l.contains("\\start menu\\programs\\") && !l.contains("\\startup\\") {
+            0
+        } else if l.ends_with(".lnk") && !l.contains("\\windows\\recent\\") {
+            1
+        } else if l.ends_with(".exe") {
+            2
+        } else {
+            3
+        }
+    });
+    search::pin_first(&mut paths, q, &search::pins(), |p| std::path::Path::new(p).exists());
+    paths
 }
 
 fn is_app(path: &str) -> bool {
@@ -337,7 +359,7 @@ unsafe fn refresh(h: HWND) {
     let scripts: Vec<_> = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect());
     std::thread::spawn(move || {
         // pinned matches lead ask()'s answer; they go above the calculator, command and mod rows too, so Enter opens them
-        let mut found = ask(&q);
+        let mut found = ask(&q, seq);
         let pins = winrust_common::search::pins();
         let n = found.iter().take_while(|p| winrust_common::search::is_pinned(&pins, p)).count();
         let mut res: Vec<String> = found.drain(..n).collect();
@@ -396,6 +418,7 @@ unsafe fn open(h: HWND, reveal: bool) {
 /// (#255): folders go to rust-explorer, the rest off the UI thread.
 fn open_path(p: String) {
     use windows_sys::Win32::{System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx}, UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW}};
+    winrust_common::search::frecency_note(&p); // opened from search: it comes first next time
     std::thread::spawn(move || unsafe {
         if let Some(rx) = winrust_common::file_manager().filter(|_| std::path::Path::new(&p).is_dir())
             && std::process::Command::new(rx).arg(&p).spawn().is_ok()
