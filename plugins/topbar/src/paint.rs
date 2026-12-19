@@ -574,6 +574,59 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    note_badge(dc, cb);
+}
+
+thread_local! {
+    static BADGE_FONT: Cell<(HFONT, u64)> = const { Cell::new((null_mut(), 0)) }; // the count's font, by scale and face
+    static BADGE_T0: Cell<(usize, u64)> = const { Cell::new((0, 0)) }; // the count drawn last, and when it last came up from 0
+}
+
+/// How many notifications came that the user has not looked at, as a small pill at the top right of the clock `cb`:
+/// Windows' own count went with its taskbar. It pops in when it first shows (Windows' animation setting allowing).
+pub(super) unsafe fn note_badge(dc: HDC, cb: RECT) {
+    let n = if opt(Opt::NoNoteBadge) == 0 { notif::unread() } else { 0 };
+    let (last, t0) = BADGE_T0.get();
+    let now = now_ms();
+    let t0 = if last == 0 && n > 0 { now } else { t0 };
+    BADGE_T0.set((n, t0));
+    if n == 0 {
+        return;
+    }
+    let mut anim: i32 = 1;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut i32 as *mut _, 0);
+    let t = if anim == 0 { 1.0 } else { (now.saturating_sub(t0) as f32 / 180.0).min(1.0) };
+    if t < 1.0 {
+        BUSY.set(true);
+    }
+    let grow = 0.4 + 0.6 * ease_out(t);
+    let label = if n > 9 { "9+".to_string() } else { n.to_string() };
+    let (bh, bw) = (sc(15), if n > 9 { sc(21) } else { sc(15) });
+    let (cx, cy) = (cb.right - sc(2) - bw / 2, cb.top + sc(2) + bh / 2);
+    let (hw, hh) = (((bw as f32 * grow) as i32 / 2).max(1), ((bh as f32 * grow) as i32 / 2).max(1));
+    let r = RECT { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh };
+    fill(dc, RECT { left: r.left - sc(2), top: r.top - sc(2), right: r.right + sc(2), bottom: r.bottom + sc(2) }, pal().bg, bh + sc(4)); // a ring of the bar's colour around it
+    fill(dc, r, pal().accent, bh);
+    if t >= 0.6 {
+        let key = (SCALE.get().to_bits() as u64) << 1 ^ key_of(ui_face());
+        let (mut f, k) = BADGE_FONT.get();
+        if f.is_null() || k != key {
+            if !f.is_null() {
+                DeleteObject(f);
+            }
+            f = CreateFontW(-sc(10), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
+            BADGE_FONT.set((f, key));
+        }
+        let of = SelectObject(dc, f);
+        text(dc, &label, r, readable_on(pal().accent), DT_CENTER);
+        SelectObject(dc, of);
+    }
+}
+
+/// Black or white, whichever reads better on `bg` (a COLORREF).
+fn readable_on(bg: u32) -> u32 {
+    let (r, g, b) = ((bg & 255) as f32, (bg >> 8 & 255) as f32, (bg >> 16 & 255) as f32);
+    if 0.299 * r + 0.587 * g + 0.114 * b > 150.0 { 0 } else { 0xFF_FF_FF }
 }
 
 pub(super) fn key_of(v: impl std::hash::Hash) -> u64 {
@@ -913,6 +966,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    note_badge(dc, cb);
     }
 
     present(hwnd, wdc, dc, bits, &bg, cr, alpha);
