@@ -490,9 +490,9 @@ unsafe fn paint(hwnd: HWND) {
     }
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { bottom: mid + sc(1), ..cb }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { bottom: mid + sc(1), right: cb.right - note_badge_room(), ..cb }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { top: mid - sc(1), right: cb.right - note_badge_room(), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     note_badge(dc, cb);
 
     present(hwnd, wdc, dc, bits, &bg, cr, alpha);

@@ -163,7 +163,7 @@ pub(super) fn clock_w() -> i32 {
         let (tm, dt) = clock_texts();
         let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);
-        w
+        w + note_badge_room() // the count of unseen notifications sits beside the time and date
     }
 }
 

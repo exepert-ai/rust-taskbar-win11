@@ -571,9 +571,9 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right - note_badge_room(), bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right - note_badge_room(), bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     note_badge(dc, cb);
 }
 
@@ -582,8 +582,19 @@ thread_local! {
     static BADGE_T0: Cell<(usize, u64)> = const { Cell::new((0, 0)) }; // the count drawn last, and when it last came up from 0
 }
 
-/// How many notifications came that the user has not looked at, as a small pill at the top right of the clock `cb`:
-/// Windows' own count went with its taskbar. It pops in when it first shows (Windows' animation setting allowing).
+/// The room the count of unseen notifications takes at the right of the clock (0: no count): the clock's cell grows by
+/// it, and the time and date stay centred in the rest.
+pub(super) fn note_badge_room() -> i32 {
+    match if opt(Opt::NoNoteBadge) == 0 { notif::unread() } else { 0 } {
+        0 => 0,
+        1..=9 => sc(20),
+        _ => sc(26),
+    }
+}
+
+/// How many notifications came that the user has not looked at, as a small pill at the right of the clock `cb`, beside
+/// the time and date: Windows' own count went with its taskbar. It pops in when it first shows (Windows' animation
+/// setting allowing).
 pub(super) unsafe fn note_badge(dc: HDC, cb: RECT) {
     let n = if opt(Opt::NoNoteBadge) == 0 { notif::unread() } else { 0 };
     let (last, t0) = BADGE_T0.get();
@@ -602,7 +613,7 @@ pub(super) unsafe fn note_badge(dc: HDC, cb: RECT) {
     let grow = 0.4 + 0.6 * ease_out(t);
     let label = if n > 9 { "9+".to_string() } else { n.to_string() };
     let (bh, bw) = (sc(15), if n > 9 { sc(21) } else { sc(15) });
-    let (cx, cy) = (cb.right - sc(2) - bw / 2, cb.top + sc(2) + bh / 2);
+    let (cx, cy) = (cb.right - note_badge_room() / 2 - sc(1), (cb.top + cb.bottom) / 2);
     let (hw, hh) = (((bw as f32 * grow) as i32 / 2).max(1), ((bh as f32 * grow) as i32 / 2).max(1));
     let r = RECT { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh };
     fill(dc, RECT { left: r.left - sc(2), top: r.top - sc(2), right: r.right + sc(2), bottom: r.bottom + sc(2) }, pal().bg, bh + sc(4)); // a ring of the bar's colour around it
@@ -963,9 +974,9 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right - note_badge_room(), bottom: mid + sc(1) }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right - note_badge_room(), bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     note_badge(dc, cb);
     }
 
