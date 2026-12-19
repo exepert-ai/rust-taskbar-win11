@@ -93,6 +93,18 @@
 
 The same language works in the Alt+Space search card and in `rs <words>`. Both search options can be turned off in Bar settings › Start: **Files in search** and **Text inside files**.
 
+### Notifications under the clock
+
+- The clock's flyout lists **every notification** as a card: the app's icon, its name and how long ago ("1 min", "Yesterday"), the title in bold and two lines of text, with **˅** for the rest. The **×** shows when you point at a card.
+- **Grouped by app:** an app with several is a stack with a count; a click opens it into the app's cards, with Show less and a × for all of them.
+- **A click opens the app** that sent it, as in Windows. Right-click for Open, Copy text, Dismiss, Dismiss all from the app, **Turn off notifications for the app** (with Undo) and Notification settings.
+- **Keys:** ↓ from the reminder field into the list, Enter opens, Delete dismisses, → and ← open and close a stack, Shift+F10 for the menu, Esc lets go.
+- The list scrolls under its header, dismissed cards slide away and the others glide up. A day without reminders gives their space to the list.
+- **A count on the clock** shows how many came that you have not looked at, as Windows' own taskbar did. Bar settings › Notifications › **Count on the clock** turns it off.
+- The bar reads Windows' list only when Windows notes a new notification (a registry value it writes), so it costs nothing while you wait.
+
+<p align="center"><img src="docs/screenshots/notifications.webp" alt="The clock's notifications: Mail's three in a stack with a count, Calendar, Teams' two, Photos; next to it Mail's stack open, with its right-click menu: Open Mail, Copy text, Dismiss, Dismiss all from Mail, Turn off notifications for Mail, Notification settings" width="680"><br><sub>Made-up notifications: stacks by app, and an open stack with its menu.</sub></p>
+
 ### Recently installed, in a column
 
 - **All apps list:** below the pins, on its own page behind "All apps", or **a column at the left**, like Start11.
