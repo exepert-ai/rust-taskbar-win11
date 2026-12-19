@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn file_filters_hide_the_apps() {
         let now = now_local();
-        assert!(files_only(&query::parse("akmal ext:pdf", now)));
+        assert!(files_only(&query::parse("alex ext:pdf", now)));
         assert!(files_only(&query::parse("dm:today", now)));
         assert!(!files_only(&query::parse("visual code", now)));
     }

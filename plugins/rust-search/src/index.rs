@@ -687,10 +687,10 @@ mod tests {
             idx.put(rec, parent, name, 0);
             idx.meta(rec as u32, Some(size), Some(modified), None);
         };
-        f(&mut idx, 100, 23, "IC AKMAL ALIF.pdf", 414_000, 1_733_000_000);
-        f(&mut idx, 101, 22, "AKMAL IC.pdf", 200_000, 1_700_000_000);
-        f(&mut idx, 102, 22, "Akmal (IC Contract).pdf", 300_000, 1_790_000_000);
-        f(&mut idx, 103, 40, "akmalalif.com music", 0, 1_790_000_000);
+        f(&mut idx, 100, 23, "IC ALEX TAN.pdf", 414_000, 1_733_000_000);
+        f(&mut idx, 101, 22, "ALEX IC.pdf", 200_000, 1_700_000_000);
+        f(&mut idx, 102, 22, "Alex (IC Contract).pdf", 300_000, 1_790_000_000);
+        f(&mut idx, 103, 40, "alextan.com music", 0, 1_790_000_000);
         f(&mut idx, 104, 31, "hosts", 1_000, 1_600_000_000);
         f(&mut idx, 105, 23, "hosts", 1_000, 1_600_000_000);
         f(&mut idx, 106, 41, "index.js", 5_000, 1_600_000_000);
@@ -714,9 +714,9 @@ mod tests {
 
     #[test]
     fn the_owners_search_finds_the_ic_pdfs_first_and_music_never() {
-        let (p, total) = find(&sample(), "ic akmal");
+        let (p, total) = find(&sample(), "ic alex");
         assert_eq!(total, 3, "{p:?}");
-        assert_eq!(p[0], r"C:\Users\Admin\Downloads\Documents\IC AKMAL ALIF.pdf");
+        assert_eq!(p[0], r"C:\Users\Admin\Downloads\Documents\IC ALEX TAN.pdf");
         assert!(!p.iter().any(|x| x.contains("music")));
     }
 
@@ -734,14 +734,14 @@ mod tests {
         assert_eq!(idx.size(108), 6 << 30, "past 4 GiB: kept aside");
         assert_eq!(find(&idx, "size:>1gb").0, [r"C:\Users\Admin\Downloads\movie.mkv"]);
         assert_eq!(find(&idx, "dm:today").0, [r"C:\Users\Admin\Downloads\movie.mkv"]);
-        assert_eq!(find(&idx, "akmal ext:pdf").1, 3);
+        assert_eq!(find(&idx, "alex ext:pdf").1, 3);
         assert_eq!(find(&idx, "kind:video").1, 1);
         assert_eq!(find(&idx, "folder:down").0, [r"C:\Users\Admin\Downloads"]);
         assert_eq!(find(&idx, "documents\\hosts").0, [r"C:\Users\Admin\Downloads\Documents\hosts"]);
         assert_eq!(find(&idx, "c:\\windows\\ hosts").0, [r"C:\Windows\WinSxS\hosts"]);
         assert_eq!(find(&idx, "d:\\x\\ hosts").1, 0, "another drive's folder");
-        let (p, _) = find(&idx, "akmal sort:new");
-        assert!(p[0].ends_with("Akmal (IC Contract).pdf") || p[0].ends_with("akmalalif.com music"), "{p:?}");
+        let (p, _) = find(&idx, "alex sort:new");
+        assert!(p[0].ends_with("Alex (IC Contract).pdf") || p[0].ends_with("alextan.com music"), "{p:?}");
     }
 
     #[test]
@@ -758,7 +758,7 @@ mod tests {
         idx.put(200, 23, "renamed.txt", 0);
         idx.remove((3 << 48) | 100);
         assert_eq!(idx.full_path('C', 200), r"C:\Users\Admin\Downloads\Documents\renamed.txt");
-        assert_eq!(find(&idx, "ic akmal").1, 2);
+        assert_eq!(find(&idx, "ic alex").1, 2);
         assert!(idx.get(100).is_none());
         // NTFS's own records and $Extend's files are never indexed
         idx.put(11, 5, "$Extend", F_DIR);
@@ -796,7 +796,7 @@ mod tests {
         assert_eq!((jid, usn, back.len()), (42, 1000, idx.len()));
         assert_eq!(back.full_path('C', 100), idx.full_path('C', 100));
         assert_eq!((back.size(108), back.modified(108)), (6 << 30, 1_797_730_000));
-        assert_eq!(find(&back, "ic akmal").1, 3);
+        assert_eq!(find(&back, "ic alex").1, 3);
         let mut again = back;
         let n = again.pool.len();
         let id = again.pool.intern("hosts");
@@ -820,7 +820,7 @@ mod tests {
         }
         assert!(idx.pool.arena.len() < 12 << 20, "pool not compacted: {}", idx.pool.arena.len());
         assert!(idx.get(500).unwrap().1.ends_with("19999"));
-        assert_eq!(idx.full_path('C', 100), r"C:\Users\Admin\Downloads\Documents\IC AKMAL ALIF.pdf");
+        assert_eq!(idx.full_path('C', 100), r"C:\Users\Admin\Downloads\Documents\IC ALEX TAN.pdf");
     }
 
     // cargo test --release -- --ignored --nocapture

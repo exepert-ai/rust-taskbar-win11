@@ -7,7 +7,7 @@
 //!   finds nothing (`Query::strict`), so "ic" no longer finds "music".
 //! - `"two words"`: exactly that, anywhere. `-word` or `!word`: not in the name. `a|b`: either. `*` and `?`: the
 //!   whole name, as in Explorer (`*.pdf`, `IC*`).
-//! - `folder\name`: the last part is the name; each part before it is in a folder above, in order (`akmal\ic`).
+//! - `folder\name`: the last part is the name; each part before it is in a folder above, in order (`alex\ic`).
 //!   `C:\Projects\` (ending in `\`): under that folder.
 //! - `ext:pdf;docx`, `kind:doc|pic|video|audio|archive|code|app|font|3d`, `file:`, `folder:`, `in:downloads` (or
 //!   documents, desktop, pictures, videos, music, home, or a path), `size:>100mb` (`<1kb`, `10mb..1gb`, `empty`, `tiny`,
@@ -70,7 +70,7 @@ pub struct Query {
     pub what: What,
     /// Folders the result is under: as typed until `resolve_in`, then absolute, lower case, ending in `\`.
     pub within: Vec<String>,
-    /// Terms for folders above the name, outermost first (`akmal\ic`: [akmal]).
+    /// Terms for folders above the name, outermost first (`alex\ic`: [alex]).
     pub path: Vec<Term>,
     /// Bytes, both ends included.
     pub size: Option<(u64, u64)>,
@@ -250,7 +250,7 @@ pub fn glob(name: &str, pat: &str) -> bool {
 pub struct NameScore {
     /// The worst class among the terms: a name is as good as its weakest word.
     pub worst: Class,
-    /// The words come in the typed order, side by side ("IC AKMAL ALIF" for "ic akmal"): false sorts first.
+    /// The words come in the typed order, side by side ("IC ALEX TAN" for "ic alex"): false sorts first.
     pub apart: bool,
     /// Words that matched only the start of a longer word ("code" in "codex"): fewer sorts first.
     pub partial: u8,
@@ -784,7 +784,7 @@ pub fn parse(text: &str, now: Now) -> Query {
             }
         }
         if body.contains('\\') && !body.starts_with('"') {
-            // a path: `akmal\ic`, `C:\Projects\`, `downloads\documents\ic`
+            // a path: `alex\ic`, `C:\Projects\`, `downloads\documents\ic`
             let drive = body.len() >= 2 && body.as_bytes()[1] == b':' && body.as_bytes()[0].is_ascii_alphabetic();
             let parts: Vec<&str> = body.split('\\').filter(|p| !p.is_empty()).collect();
             let (folders, name) = if body.ends_with('\\') { (&parts[..], None) } else { parts.split_last().map(|(n, f)| (f, Some(*n))).unwrap_or((&[][..], None)) };
@@ -1026,19 +1026,19 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_ic_akmal_comes_out_in_order() {
+    fn ic_alex_comes_out_in_order() {
         let names = [
-            "akmalalif.com music",
-            "Certification Course Fee_Akmal Alif.doc",
-            "Akmal (IC Contract).pdf",
-            "IC AKMAL ALIF.pdf",
-            "INVOICE-0001-Akmal-26.6.2026.pdf",
-            "AKMAL IC.pdf",
+            "alextan.com music",
+            "Certification Course Fee_Alex Tan.doc",
+            "Alex (IC Contract).pdf",
+            "IC ALEX TAN.pdf",
+            "INVOICE-0001-Alex-26.6.2026.pdf",
+            "ALEX IC.pdf",
         ];
-        let got = order("ic akmal", &names);
-        assert_eq!(got[0], "IC AKMAL ALIF.pdf", "the words side by side, in order: first");
+        let got = order("ic alex", &names);
+        assert_eq!(got[0], "IC ALEX TAN.pdf", "the words side by side, in order: first");
         assert_eq!(got.len(), 3, "\"ic\" inside music, Certification and INVOICE is no match: {got:?}");
-        assert!(got.contains(&"AKMAL IC.pdf".to_string()) && got.contains(&"Akmal (IC Contract).pdf".to_string()));
+        assert!(got.contains(&"ALEX IC.pdf".to_string()) && got.contains(&"Alex (IC Contract).pdf".to_string()));
     }
 
     #[test]
@@ -1082,16 +1082,16 @@ mod tests {
 
     #[test]
     fn wildcards_match_the_whole_name() {
-        assert!(glob("ic akmal alif.pdf", "*.pdf"));
-        assert!(glob("ic akmal alif.pdf", "ic*"));
-        assert!(!glob("ic akmal alif.pdf", "*.doc"));
+        assert!(glob("ic alex tan.pdf", "*.pdf"));
+        assert!(glob("ic alex tan.pdf", "ic*"));
+        assert!(!glob("ic alex tan.pdf", "*.doc"));
         assert!(glob("a.txt", "?.txt"));
         assert_eq!(q("*.pdf").terms[0].alts[0], Pat::Glob("*.pdf".into()));
     }
 
     #[test]
     fn filters_are_read() {
-        let x = q("akmal ext:pdf;docx -ext:lnk kind:audio file: size:>100mb sort:new");
+        let x = q("alex ext:pdf;docx -ext:lnk kind:audio file: size:>100mb sort:new");
         assert_eq!(x.terms.len(), 1);
         assert!(x.ext.contains(&"pdf".to_string()) && x.ext.contains(&"docx".to_string()) && x.ext.contains(&"mp3".to_string()));
         assert_eq!(x.not_ext, ["lnk"]);
@@ -1136,10 +1136,10 @@ mod tests {
 
     #[test]
     fn paths_and_folders() {
-        let x = q("akmal\\ic");
+        let x = q("alex\\ic");
         assert_eq!(x.terms.len(), 1);
         assert_eq!(x.path.len(), 1);
-        assert!(path_ok(&x, &["Users", "Admin", "Akmal stuff"]));
+        assert!(path_ok(&x, &["Users", "Admin", "Alex stuff"]));
         assert!(!path_ok(&x, &["Users", "Admin", "Downloads"]));
         let d = q("C:\\Projects\\ report");
         assert_eq!(d.within, ["c:\\projects\\"]);
@@ -1166,7 +1166,7 @@ mod tests {
 
     #[test]
     fn the_wire_carries_the_query_whole() {
-        let mut x = q("ic akmal|alif \"two words\" -music *.pdf akmal\\x ext:pdf -ext:lnk folder: size:<1kb dm:today sort:big in:C:\\Docs");
+        let mut x = q("ic alex|tan \"two words\" -music *.pdf alex\\x ext:pdf -ext:lnk folder: size:<1kb dm:today sort:big in:C:\\Docs");
         x.resolve_in(|_| None);
         let line = x.to_wire("topbar-7:42", 300);
         assert!(!line.contains('\n'));
@@ -1177,25 +1177,25 @@ mod tests {
         assert_eq!(back.not, x.not);
         assert_eq!(back.path, x.path);
         assert_eq!((back.ext, back.not_ext, back.what, back.within, back.size, back.modified, back.sort), (x.ext, x.not_ext, x.what, x.within, x.size, x.modified, x.sort));
-        assert!(Query::from_wire("ic akmal").is_none(), "the typed text alone is the old form");
+        assert!(Query::from_wire("ic alex").is_none(), "the typed text alone is the old form");
         let h = Hit { path: "C:\\a\\IC.pdf".into(), dir: false, size: 414_000, modified: 1_733_000_000, rank: 77 };
         assert_eq!(Hit::parse(&h.line()), Some(h));
     }
 
     #[test]
     fn masks_reject_names_without_the_letters() {
-        let x = q("akmal");
+        let x = q("alex");
         let m = Matcher::new(&x);
-        assert_eq!(m.need, mask("akmal"));
+        assert_eq!(m.need, mask("alex"));
         assert!(m.name("report.pdf", None).is_none());
         assert_eq!(mask("Ab1é") & (1 << 26), 1 << 26);
     }
 
     #[test]
     fn highlights_find_the_words() {
-        let x = q("ic akmal");
-        assert_eq!(highlights("IC AKMAL ALIF.pdf", &x), vec![(0, 2), (3, 8)]);
-        assert_eq!(highlights("Akmal (IC Contract).pdf", &x), vec![(0, 5), (7, 9)]);
+        let x = q("ic alex");
+        assert_eq!(highlights("IC ALEX TAN.pdf", &x), vec![(0, 2), (3, 7)]);
+        assert_eq!(highlights("Alex (IC Contract).pdf", &x), vec![(0, 4), (6, 8)]);
     }
 
     #[test]

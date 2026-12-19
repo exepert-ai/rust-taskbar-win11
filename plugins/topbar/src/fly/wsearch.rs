@@ -177,9 +177,9 @@ mod tests {
 
     #[test]
     fn the_sql_asks_for_every_word_in_the_text() {
-        let s = sql(&w(&["akmal", "ic"]), &[], &[], 30).unwrap();
+        let s = sql(&w(&["alex", "ic"]), &[], &[], 30).unwrap();
         assert!(s.starts_with("SELECT TOP 30 System.ItemUrl"));
-        assert!(s.contains(r#"CONTAINS(System.Search.Contents, '"akmal*" AND "ic*"')"#), "{s}");
+        assert!(s.contains(r#"CONTAINS(System.Search.Contents, '"alex*" AND "ic*"')"#), "{s}");
         assert!(s.ends_with("ORDER BY System.Search.Rank DESC"));
         assert!(sql(&[], &w(&["x"]), &[], 30).is_none(), "nothing to find in the text");
     }
@@ -205,7 +205,7 @@ mod tests {
     #[ignore]
     fn wsearch_live() {
         let t = std::time::Instant::now();
-        let hits = content_search(&w(&["akmal"]), &[], &[], 10, &|| false);
+        let hits = content_search(&w(&["alex"]), &[], &[], 10, &|| false);
         eprintln!("{:?} in {:?}", hits, t.elapsed());
         assert!(hits.is_ok());
     }

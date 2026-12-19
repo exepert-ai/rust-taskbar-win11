@@ -526,7 +526,7 @@ fn bench(drive: char, args: &[String]) -> Result<(), String> {
     println!("  MFT: {} records read, {} in use, {} extension records, {} named slots, {} names refused; {} slots ({} MB of them)", st[0], st[1], st[2], st[3], st[4], idx.ents.len(), (idx.ents.capacity() * 16) >> 20);
     let given = args.join(" ");
     let mut queries: Vec<String> = if given.trim().is_empty() { Vec::new() } else { vec![given] };
-    queries.extend(["ic akmal", "akmal", "a", "ext:pdf akmal", "size:>1gb", "dm:today", "kind:video sort:big"].map(String::from));
+    queries.extend(["ic alex", "alex", "a", "ext:pdf alex", "size:>1gb", "dm:today", "kind:video sort:big"].map(String::from));
     for text in queries {
         let mut times = Vec::new();
         let mut last = None;
@@ -769,20 +769,20 @@ mod tests {
     fn requests_old_and_new_are_answered() {
         let mut idx = Index::new();
         idx.put(20, 5, "Users", F_DIR);
-        idx.put(100, 20, "IC AKMAL ALIF.pdf", 0);
+        idx.put(100, 20, "IC ALEX TAN.pdf", 0);
         idx.meta(100, Some(414_000), Some(1_733_000_000), None);
         let sh = RwLock::new(Shared { idx, jid: 1, usn: 0, dirty: false });
         // the typed text alone: paths
-        assert_eq!(answer(&sh, 'C', "ic akmal"), "C:\\Users\\IC AKMAL ALIF.pdf\n");
+        assert_eq!(answer(&sh, 'C', "ic alex"), "C:\\Users\\IC ALEX TAN.pdf\n");
         // the v2 form: a header, then hits with size and date
-        let q = query::parse("ic akmal ext:pdf", Now { unix: 1_797_724_800, offset: 0 });
+        let q = query::parse("ic alex ext:pdf", Now { unix: 1_797_724_800, offset: 0 });
         let out = answer(&sh, 'C', &q.to_wire("test:1", 50));
         let mut lines = out.lines();
         assert!(lines.next().unwrap().starts_with("#v2\t1\t"));
         let h = query::Hit::parse(lines.next().unwrap()).unwrap();
-        assert_eq!((h.path.as_str(), h.dir, h.size, h.modified), ("C:\\Users\\IC AKMAL ALIF.pdf", false, 414_000, 1_733_000_000));
+        assert_eq!((h.path.as_str(), h.dir, h.size, h.modified), ("C:\\Users\\IC ALEX TAN.pdf", false, 414_000, 1_733_000_000));
         // exclusions after the query still hide
-        assert_eq!(answer(&sh, 'C', "ic akmal\nC:\\Users"), "");
+        assert_eq!(answer(&sh, 'C', "ic alex\nC:\\Users"), "");
         // a request numbered lower than one already seen from the same client stops at once
         let older = answer(&sh, 'C', &q.to_wire("test:0", 50));
         assert!(older.contains("stopped"), "{older}");
