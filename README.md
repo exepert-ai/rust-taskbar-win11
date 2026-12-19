@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="https://exepert-ai.github.io/exepert-rust-manager/"><b>Website and roadmap</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#start-in-each-style">Styles</a> ·
   <a href="#build-and-install">Build and install</a> ·
@@ -79,12 +80,12 @@
 
 | Type | Finds |
 |---|---|
-| `ic akmal` | every word, best matches first |
+| `tax 2025` | every word, best matches first |
 | `"exact words"` · `-word` · `a\|b` · `*.pdf` | a phrase · without a word · either · a whole-name pattern |
 | `ext:pdf;docx` · `kind:doc` (pic, video, audio, archive, code, app, font, 3d) | by extension or kind |
 | `file:` · `folder:` | only files, only folders |
 | `in:downloads` (documents, desktop, pictures, videos, music, home) · `C:\Projects\` | under a folder |
-| `akmal\ic` | a name under a folder whose name matches |
+| `projects\readme` | a name under a folder whose name matches |
 | `size:>100mb` · `size:10mb..1gb` · `size:huge` | by size |
 | `dm:today` · `dm:week` · `dm:7d` · `dm:2026-11` · `dm:2025..2026` | by modified date |
 | `sort:new` · `sort:big` · `sort:name` | in that order |
