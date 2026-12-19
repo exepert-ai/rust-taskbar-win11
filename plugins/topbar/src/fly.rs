@@ -1561,7 +1561,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_TIMER => {
             if k == Kind::Cal {
-                crate::notif::refresh();
+                // the list is read when the flyout opens and when Windows notes a new one (notif::watch), not every second:
+                // each read keeps Windows' notification service busy for a while
                 if notes::refit() {
                     resize_state_panel(hw, k); // opened before the list was read: now it fits what there is
                 }

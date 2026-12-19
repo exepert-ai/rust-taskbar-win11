@@ -239,27 +239,69 @@ fn fresh(seen: &mut Option<Vec<u32>>, now: &[Note]) -> Vec<Note> {
     old.map(|o| now.iter().filter(|n| !o.contains(&n.id)).cloned().collect()).unwrap_or_default()
 }
 
-/// Reads the list again for the count on the clock, and with `popups` tells the bar about new ones to pop up; nothing
-/// pops up over a game, a presentation or in quiet hours.
-// shortcut: asked every 4 s; Windows gives its own event only to packaged apps
-pub fn poll(popups: bool) {
+/// What the bar wants from the watcher, set every second: pop-ups (no Explorer to show them) and the count on the clock.
+static WANT_POPUPS: AtomicBool = AtomicBool::new(false);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// The bar's wishes, every second; the first call starts the watcher.
+pub fn want(popups: bool) {
+    WANT_POPUPS.store(popups, Relaxed);
+    if !WATCHING.swap(true, Relaxed) {
+        std::thread::spawn(watch);
+    }
+}
+
+/// Reads the list once: the count on the clock, and (when wanted) the new ones to pop up; nothing pops up over a game, a
+/// presentation or in quiet hours.
+fn poll_now() {
     if BUSY.swap(true, Relaxed) {
         return;
     }
-    std::thread::spawn(move || {
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-        if let Ok(Some(v)) = read() {
-            let new = fresh(&mut SEEN.lock().unwrap(), &v);
-            take(Some(v));
-            let mut quns = 0;
-            let free = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) } < 0 || quns == 5; // QUNS_ACCEPTS_NOTIFICATIONS
-            if popups && !new.is_empty() && free {
-                FRESH.lock().unwrap().extend(new.into_iter().take(ROWS));
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
-            }
+    if let Ok(Some(v)) = read() {
+        let new = fresh(&mut SEEN.lock().unwrap(), &v);
+        take(Some(v));
+        let mut quns = 0;
+        let free = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) } < 0 || quns == 5; // QUNS_ACCEPTS_NOTIFICATIONS
+        if WANT_POPUPS.load(Relaxed) && !new.is_empty() && free {
+            FRESH.lock().unwrap().extend(new.into_iter().take(ROWS));
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
         }
-        BUSY.store(false, Relaxed);
-    });
+    }
+    BUSY.store(false, Relaxed);
+}
+
+/// Waits for Windows to note a new notification, then reads the list. Windows writes each app's
+/// LastNotificationAddedTime under HKCU\...\Notifications\Settings when one comes; the wait costs nothing. Reading on a
+/// timer instead kept Windows' notification service busy: a read of 40 took it about 4 s of work, back to back.
+/// The list is read anyway every 10 minutes (one dismissed in Windows' own center changes no value).
+fn watch() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_FAILED};
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RegNotifyChangeKeyValue, RegOpenKeyExW};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+    poll_now();
+    let path: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings".encode_utf16().chain(Some(0)).collect();
+    let mut hk: HKEY = std::ptr::null_mut();
+    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_NOTIFY, &mut hk) } == 0;
+    loop {
+        let armed = opened && !ev.is_null() && unsafe { RegNotifyChangeKeyValue(hk, 1, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, ev, 1) } == 0;
+        if armed {
+            if unsafe { WaitForSingleObject(ev, 10 * 60_000) } == WAIT_FAILED {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        } else {
+            std::thread::sleep(std::time::Duration::from_secs(10 * 60)); // no key to watch: the slow read alone
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400)); // one toast writes a few values: one read for them
+        poll_now();
+        if demo_on() {
+            break;
+        }
+    }
+    if !ev.is_null() {
+        unsafe { CloseHandle(ev) };
+    }
 }
 
 // ---------- groups and times, for the list ----------
@@ -507,6 +549,32 @@ mod tests {
         assert_eq!(ago(now.unix - 30 * 86400, now), "20 Nov");
         assert_eq!(ago(now.unix - 400 * 86400, now), "15 Nov 2025");
         assert_eq!(ago(0, now), "");
+    }
+
+    // what one read of this PC's list costs: cargo test -p topbar --release read_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn read_cost() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let cpu = || {
+            let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+            unsafe { windows_sys::Win32::System::Threading::GetThreadTimes(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut c as *mut u64 as _, &mut e as *mut u64 as _, &mut k as *mut u64 as _, &mut u as *mut u64 as _) };
+            (k + u) / 10_000
+        };
+        let n = read().ok().flatten().map_or(0, |v| v.len());
+        let (t, c) = (std::time::Instant::now(), cpu());
+        for _ in 0..10 {
+            let _ = read();
+        }
+        eprintln!("{n} notifications: a read takes {:?}, {} ms of CPU", t.elapsed() / 10, (cpu() - c) / 10);
+        let (t, c) = (std::time::Instant::now(), cpu());
+        for _ in 0..10 {
+            let l = UserNotificationListener::Current().unwrap();
+            let all = l.GetNotificationsAsync(NotificationKinds::Toast).unwrap().join().unwrap();
+            let ids: Vec<u32> = all.into_iter().filter_map(|n| n.Id().ok()).collect();
+            assert_eq!(ids.len(), n);
+        }
+        eprintln!("ids only: {:?}, {} ms of CPU", t.elapsed() / 10, (cpu() - c) / 10);
     }
 
     // writes Windows' per-app notification setting of a made-up app, then removes it:
