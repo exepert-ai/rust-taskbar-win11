@@ -274,7 +274,11 @@ pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
         FillRect(dc, &r, GetStockObject(DC_BRUSH) as HBRUSH);
         return;
     }
-    if fast_round(dc, r, c, (rad as f32).min(w).min(h) as i32) {
+    // A dot (corners that meet across both sides) is all edge: GDI+ draws it, as the bar always has (the attention
+    // marker's rim is tested pixel by pixel). Cards and pills, with straight sides, take the fast way.
+    let d = (rad as f32).min(w).min(h) as i32;
+    let dot = 2 * ((d + 1) / 2) >= w as i32 && 2 * ((d + 1) / 2) >= h as i32;
+    if !dot && fast_round(dc, r, c, d) {
         return;
     }
     let mut g: *mut GpGraphics = null_mut();
