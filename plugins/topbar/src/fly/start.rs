@@ -86,7 +86,22 @@ pub(super) enum StartNode {
     /// "All apps ›" (to_all) or "‹ Back" at the right end of a section heading.
     PageSwitch { to_all: bool, top: i32, bottom: i32 },
     PinTile { idx: usize, left: i32, top: i32, right: i32, bottom: i32 },
-    AppRow { idx: usize, left: i32, top: i32, right: i32, bottom: i32, tile: bool },
+    /// An app in the A-Z list or a search's results; `big`: the search's best match (a taller row with what it is).
+    AppRow { idx: usize, left: i32, top: i32, right: i32, bottom: i32, tile: bool, big: bool },
+    /// A file, folder or text hit of a search; `fi` counts in `files::file_rows`.
+    FileRow { fi: usize, left: i32, top: i32, right: i32, bottom: i32, big: bool },
+    /// "More" under a search section (0 apps, 1 files, 2 folders, 3 inside files): shows the rest of it.
+    MoreRow { section: u8, more: usize, left: i32, top: i32, right: i32, bottom: i32 },
+    /// A dim line in a search's results (file search is off, Windows Search failed).
+    Note { text: String, left: i32, top: i32, right: i32, bottom: i32 },
+}
+
+/// A file row's height (two lines), and a best match's.
+pub(super) fn file_h() -> i32 {
+    list_h() + 14
+}
+pub(super) fn best_h() -> i32 {
+    list_h() + 26
 }
 
 /// The A-Z column's width beside the pinned groups (Start11's layout), logical px.
@@ -159,6 +174,7 @@ pub(super) struct StartLayout {
     pub(super) content_h: i32,
     pub(super) pin_count: usize,
     pub(super) app_count: usize,
+    pub(super) file_count: usize, // a search's file rows, after the apps (the keyboard counts through both)
     pub(super) all_grid: bool,
     pub(super) split: Option<i32>, // with the A-Z column: where the pins begin (logical x)
     pub(super) list_h: i32,        // the A-Z column's own height
@@ -1126,6 +1142,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                 right: 12 + (c + 1) * cw,
                 bottom: y + (row + 1) * GRID_H,
                 tile: true,
+                big: false,
             });
         }
         y += app_count.div_ceil(grid_cols()) as i32 * GRID_H;
@@ -1153,7 +1170,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                     }
                 }
             }
-            nodes.push(StartNode::AppRow { idx, left: lx, top: ly, right: rx, bottom: ly + list_h(), tile: false });
+            nodes.push(StartNode::AppRow { idx, left: lx, top: ly, right: rx, bottom: ly + list_h(), tile: false, big: false });
             ly += list_h();
         }
         if column {
@@ -1162,13 +1179,87 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
             y = ly;
         }
     } else {
-        for idx in 0..app_count {
-            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + list_h(), tile: false });
-            y += list_h();
+        // a search: the best match, the apps, then files, folders and text hits (files.rs), each with "More"
+        let sh = files::shown();
+        let file_n = files::file_rows(&sh).len();
+        let shown_apps = app_count.min(if files::expanded(0) { files::SHOW_MORE } else { files::SHOW_APPS });
+        let (l, r) = (12, w - 12);
+        let head = |nodes: &mut Vec<StartNode>, y: &mut i32, text: &'static str| {
+            nodes.push(StartNode::SectionHeader { text, left: 24, right: w - 24, top: *y, bottom: *y + START_HEADER_H });
+            *y += START_HEADER_H;
+        };
+        let best = t!("Лучшее совпадение", "Best match", ja: "最も一致する検索結果", pt: "Melhor correspondência", zh: "最佳匹配", es: "Mejor coincidencia", de: "Höchste Übereinstimmung", fr: "Meilleur résultat");
+        let mut fi = 0;
+        if shown_apps > 0 {
+            head(&mut nodes, &mut y, best);
+            nodes.push(StartNode::AppRow { idx: 0, left: l, top: y, right: r, bottom: y + best_h(), tile: false, big: true });
+            y += best_h() + 6;
+            if shown_apps > 1 {
+                head(&mut nodes, &mut y, t!("Приложения", "Apps", ja: "アプリ", pt: "Aplicativos", zh: "应用", es: "Aplicaciones", de: "Apps", fr: "Applications"));
+                for idx in 1..shown_apps {
+                    nodes.push(StartNode::AppRow { idx, left: l, top: y, right: r, bottom: y + list_h(), tile: false, big: false });
+                    y += list_h();
+                }
+            }
+            if app_count > shown_apps {
+                nodes.push(StartNode::MoreRow { section: 0, more: app_count - shown_apps, left: l, top: y, right: r, bottom: y + LETTER_H + 8 });
+                y += LETTER_H + 8;
+            }
+            y += 8;
         }
+        let sections: [(&'static str, &[files::FileHit], u8); 3] = [
+            (t!("Файлы", "Files", ja: "ファイル", pt: "Arquivos", zh: "文件", es: "Archivos", de: "Dateien", fr: "Fichiers"), &sh.files, 1),
+            (t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹", es: "Carpetas", de: "Ordner", fr: "Dossiers"), &sh.folders, 2),
+            (t!("Внутри файлов", "Inside files", ja: "ファイルの中", pt: "Dentro dos arquivos", zh: "文件内容", es: "Dentro de archivos", de: "In Dateien", fr: "Dans les fichiers"), &sh.inside, 3),
+        ];
+        for (title, rows, section) in sections {
+            if rows.is_empty() {
+                continue;
+            }
+            let mut first = 0;
+            if fi == 0 && shown_apps == 0 {
+                // no app: the best file is the best match
+                head(&mut nodes, &mut y, best);
+                nodes.push(StartNode::FileRow { fi, left: l, top: y, right: r, bottom: y + best_h(), big: true });
+                y += best_h() + 6;
+                fi += 1;
+                first = 1;
+            }
+            if rows.len() > first {
+                head(&mut nodes, &mut y, title);
+                for _ in first..rows.len() {
+                    nodes.push(StartNode::FileRow { fi, left: l, top: y, right: r, bottom: y + file_h(), big: false });
+                    y += file_h();
+                    fi += 1;
+                }
+            }
+            let more = sh.more[section as usize - 1];
+            if more > 0 {
+                nodes.push(StartNode::MoreRow { section, more, left: l, top: y, right: r, bottom: y + LETTER_H + 8 });
+                y += LETTER_H + 8;
+            }
+            y += 8;
+        }
+        let q = files::parse_typed(&QUERY.with_borrow(|q| q.clone()));
+        let note = if crate::opt(crate::Opt::StartNoFiles) != 0 {
+            None
+        } else if sh.asked && !sh.service && q.wants_names() {
+            Some(t!("Поиск файлов выключен: служба индекса (rs-search) не запущена", "File search is off: the index service (rs-search) is not running", ja: "ファイル検索はオフです: インデックス サービス (rs-search) が動いていません").to_string())
+        } else if !q.content.is_empty() {
+            sh.inside_err.clone()
+        } else {
+            None
+        };
+        if let Some(text) = note {
+            nodes.push(StartNode::Note { text, left: 24, top: y, right: w - 24, bottom: y + LETTER_H + 8 });
+            y += LETTER_H + 8;
+        }
+        debug_assert_eq!(fi, file_n);
+        let _ = file_n;
+        return StartLayout { nodes, content_h: y, pin_count, app_count: shown_apps, file_count: fi, all_grid: grid_all, split: None, list_h: list_bottom }; // results span Start, one scroll
     }
 
-    StartLayout { nodes, content_h: y, pin_count, app_count, all_grid: grid_all, split: column.then_some(COL_W), list_h: list_bottom }
+    StartLayout { nodes, content_h: y, pin_count, app_count, file_count: 0, all_grid: grid_all, split: column.then_some(COL_W), list_h: list_bottom }
 }
 
 /// Physical client RECT for a layout node at the given logical pixel scroll offset.
@@ -1196,7 +1287,7 @@ pub(super) fn clamp_start_scroll(w: i32) {
 /// Moves Start's keyboard selection across Pinned and All (skipping headers) and scrolls it into view.
 pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
     let layout = start_layout(w);
-    let total = layout.pin_count + layout.app_count;
+    let total = layout.pin_count + layout.app_count + layout.file_count;
     if total == 0 {
         return false;
     }
@@ -1267,6 +1358,7 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
         StartNode::PinTile { idx, top, bottom, .. } if next < layout.pin_count && idx == next => Some((top, bottom)),
         StartNode::SectionTile { slot, top, bottom, .. } if next < layout.pin_count && slot == next => Some((top, bottom)),
         StartNode::AppRow { idx, top, bottom, .. } if next >= layout.pin_count && idx == next - layout.pin_count => Some((top, bottom)),
+        StartNode::FileRow { fi, top, bottom, .. } if next >= layout.pin_count + layout.app_count && fi == next - layout.pin_count - layout.app_count => Some((top, bottom)),
         _ => None,
     });
     if let Some((top, bottom)) = bounds {
@@ -1295,10 +1387,77 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
     true
 }
 
+/// The row the keyboard is on in a search, as a node index into `layout.nodes` (an app or a file row).
+fn sel_node(layout: &StartLayout) -> Option<usize> {
+    let sel = SEL.get();
+    layout.nodes.iter().position(|n| match *n {
+        StartNode::AppRow { idx, .. } => sel >= layout.pin_count && idx == sel - layout.pin_count,
+        StartNode::FileRow { fi, .. } => sel >= layout.pin_count + layout.app_count && fi == sel - layout.pin_count - layout.app_count,
+        _ => false,
+    })
+}
+
+/// Tab in a search: the first row of the next section (round to the first).
+pub(super) fn next_section(w: i32) {
+    let layout = start_layout(w);
+    let rows: Vec<(usize, usize, i32, i32)> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| match *n {
+            StartNode::AppRow { idx, top, bottom, .. } => Some((i, layout.pin_count + idx, top, bottom)),
+            StartNode::FileRow { fi, top, bottom, .. } => Some((i, layout.pin_count + layout.app_count + fi, top, bottom)),
+            _ => None,
+        })
+        .collect();
+    let Some(&first) = rows.first() else { return };
+    let at = sel_node(&layout).unwrap_or(0);
+    // the next section heading after the selected row, then its first row
+    let next = layout.nodes.iter().enumerate().skip(at + 1).find(|(_, n)| matches!(n, StartNode::SectionHeader { .. })).and_then(|(h, _)| rows.iter().find(|r| r.0 > h).copied()).unwrap_or(first);
+    SEL.set(next.1);
+    let vp_h = start_vp_h();
+    let mut sy = SCROLL_Y.get();
+    if next.2 < sy {
+        sy = next.2 - START_HEADER_H;
+    } else if next.3 > sy + vp_h {
+        sy = next.3 - vp_h;
+    }
+    SCROLL_Y.set(sy.clamp(0, max_scroll_y(layout.content_h)));
+}
+
+/// Ctrl+Enter in a search: the selected file's or app's folder, with it picked. false: nothing selected there.
+pub(super) unsafe fn reveal_start_sel(w: i32) -> bool {
+    let layout = start_layout(w);
+    let sel = SEL.get();
+    if sel >= layout.pin_count + layout.app_count {
+        let sh = files::shown();
+        let Some(h) = files::file_rows(&sh).get(sel - layout.pin_count - layout.app_count).map(|h| h.path.clone()) else { return false };
+        files::reveal_file(&h);
+        return true;
+    }
+    let Some(path) = filtered().get(sel.saturating_sub(layout.pin_count)).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.path_str.clone())) else { return false };
+    if path.starts_with("shell:") || path.starts_with(GROUP) {
+        return false;
+    }
+    winrust_common::reveal(&path);
+    true
+}
+
 /// Activates the currently selected Start item on Enter (Pinned app/group or All app/folder).
 pub(super) unsafe fn activate_start_sel(w: i32) -> bool {
-    let pin_count = start_layout(w).pin_count;
+    let layout = start_layout(w);
+    let pin_count = layout.pin_count;
     let sel = SEL.get();
+    if sel >= pin_count + layout.app_count && layout.file_count > 0 {
+        let sh = files::shown();
+        return match files::file_rows(&sh).get(sel - pin_count - layout.app_count) {
+            Some(h) => {
+                files::open_file(&h.path);
+                true
+            }
+            None => false,
+        };
+    }
     if sel < pin_count && sections_mode() {
         match pin_slots().get(sel).cloned() {
             Some(path) => {
@@ -1336,7 +1495,7 @@ pub fn load_apps() {
                 walk(&p, depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let mut entry = AppEntry::new(name, wide(&p.to_string_lossy()), false);
+                let mut entry = AppEntry::new(name, wide(&p.to_string_lossy()));
                 // a shortcut is made when its app is installed
                 entry.installed = e.metadata().ok().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
                 if !entry.lower.contains("uninstall") {
@@ -1359,7 +1518,7 @@ pub fn load_apps() {
     for (name, id) in shell_apps {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
-            let mut entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
+            let mut entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")));
             entry.installed = id.split('!').next().and_then(|fam| store_times.get(&fam.to_lowercase())).copied().unwrap_or(0);
             if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
                 v.push(entry);
@@ -1375,7 +1534,7 @@ pub fn load_apps() {
         (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線"), "ncpa.cpl"),
         (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容"), "sysdm.cpl"),
     ] {
-        v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
+        v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
     }
     // with wintools installed, list its programs instead of the ones it replaces
     if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"wintools\wintools.exe").is_file()) {
@@ -1386,7 +1545,7 @@ pub fn load_apps() {
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
     v.iter().filter_map(|a| group_of(&a.path_str).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
-    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
+    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id) }));
     v.sort_unstable_by(|a, b| a.lower.cmp(&b.lower));
     // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
@@ -1590,80 +1749,6 @@ pub fn start_toggle(path: &str) {
     sync_start_after_pin_change(empty_now);
 }
 
-pub(super) fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
-    LOOSE_WORK.get_or_init(|| {
-        let pair = (Mutex::new(None), Condvar::new());
-        std::thread::spawn(|| {
-            let rs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rs-search\rs.exe");
-            let (lock, cvar) = LOOSE_WORK.get().unwrap();
-            let mut last_done = 0u64;
-            loop {
-                let (gen_, q, hw) = {
-                    let mut g = lock.lock().unwrap();
-                    loop {
-                        if let Some((gn, ref qs, h)) = *g {
-                            if gn != last_done {
-                                break (gn, qs.clone(), h);
-                            }
-                        }
-                        g = cvar.wait(g).unwrap();
-                    }
-                };
-                // Debounce 150ms: if another keystroke arrives during the wait, wake up and restart on the newer query.
-                let (g, _) = cvar.wait_timeout_while(lock.lock().unwrap(), std::time::Duration::from_millis(150), |req| {
-                    req.as_ref().is_none_or(|(gn, ..)| *gn == gen_)
-                }).unwrap();
-                if g.as_ref().is_some_and(|(gn, ..)| *gn != gen_) {
-                    continue;
-                }
-                drop(g);
-                last_done = gen_;
-                if q.chars().count() < 2 || !rs.is_file() {
-                    continue;
-                }
-                // straight to the service's pipe: no rs.exe process per query (and no full disk scan when the service is down)
-                let found = winrust_common::search::ask_all(&q);
-                if EXE_GEN.load(Relaxed) != gen_ {
-                    continue;
-                }
-                let mut apps = APPS.lock().unwrap();
-                apps.retain(|a| !a.loose);
-                let mut added = false;
-                for line in found.iter().filter(|l| has_exe_suffix(l)).take(12) {
-                    let w = wide(line);
-                    if apps.iter().any(|a| a.path == w) {
-                        continue;
-                    }
-                    let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
-                    apps.push(AppEntry::new(name, w, true));
-                    added = true;
-                }
-                drop(apps);
-                if added {
-                    APPS_GEN.fetch_add(1, Release);
-                    if START_HW.load(Relaxed) == hw {
-                        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
-                    }
-                }
-            }
-        });
-        pair
-    })
-}
-
-/// Programs that have no Start menu shortcut (a loose loliland.exe): asks rust-search for .exe files matching what is typed
-/// and adds them to the app list, where the normal ranking picks them up. Debounced on a single worker thread; never blocks UI.
-pub(super) fn find_loose_exes(hw: HWND) {
-    let q = QUERY.with_borrow(|q| q.trim().to_string());
-    let gen_ = EXE_GEN.fetch_add(1, Relaxed) + 1;
-    if q.chars().count() < 2 {
-        return;
-    }
-    let (lock, cvar) = loose_worker();
-    *lock.lock().unwrap() = Some((gen_, q, hw as isize));
-    cvar.notify_one();
-}
-
 pub(super) fn filtered() -> Vec<usize> {
     // the recently installed come first in the A-Z list: the day and the switch are part of what it depends on
     let recent_on = crate::opt(crate::Opt::StartNoRecent) == 0 && !all_grid();
@@ -1687,34 +1772,39 @@ pub(super) fn filtered() -> Vec<usize> {
         recent_n = recent.len();
         recent.into_iter().chain(all).collect()
     } else {
-        // typed in the wrong layout: those matches come after the direct ones
-        let fq = flip_layout(&q);
-        let q_chars = q.chars().count();
-        let fq_chars = fq.chars().count();
-        let same_layout = fq == q;
-        let mut usage_guard = USAGE.lock().unwrap();
-        let usage_map = usage_guard.get_or_insert_with(|| {
-            std::fs::read_to_string(appdata_file("topbar-usage.txt"))
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| l.rsplit_once('\t'))
-                .filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?)))
-                .collect()
-        });
-        let mut v: Vec<(u8, u32, usize)> = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| !a.is_group)
-            .filter_map(|(i, a)| {
-                let s = score_pre(&a.lower, &a.initials, &q, q_chars)
-                    .or_else(|| if same_layout { None } else { score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4) })?;
-                let u = usage_map.get(&a.lower).copied().unwrap_or(0);
-                Some((s, u32::MAX - u, i))
-            })
-            .collect();
-        drop(usage_guard);
-        v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
-        v.into_iter().map(|x| x.2).collect()
+        // every typed word must match the app's name (common's scorer: the whole name, its start, a word start, the
+        // initials); typed in the wrong keyboard layout, those come after the direct ones. A search with a filter only
+        // files have (ext:, size:, dm:...) lists no apps.
+        let parsed = files::parse_typed(&q);
+        if files::files_only(&parsed) || parsed.terms.is_empty() {
+            Vec::new()
+        } else {
+            let fq = flip_layout(&q);
+            let alt = (fq != q).then(|| files::parse_typed(&fq));
+            let (m, ma) = (winrust_common::query::Matcher::new(&parsed), alt.as_ref().map(winrust_common::query::Matcher::new));
+            let mut usage_guard = USAGE.lock().unwrap();
+            let usage_map = usage_guard.get_or_insert_with(|| {
+                std::fs::read_to_string(appdata_file("topbar-usage.txt"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| l.rsplit_once('\t'))
+                    .filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?)))
+                    .collect()
+            });
+            let mut v: Vec<(u32, u32, usize)> = apps
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.is_group)
+                .filter_map(|(i, a)| {
+                    let s = m.name(&a.name, None).map(|s| s.key()).or_else(|| ma.as_ref()?.name(&a.name, None).map(|s| s.key() + (1 << 16)))?;
+                    let u = usage_map.get(&a.lower).copied().unwrap_or(0);
+                    Some((s, u32::MAX - u, i))
+                })
+                .collect();
+            drop(usage_guard);
+            v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
+            v.into_iter().map(|x| x.2).collect()
+        }
     };
     RECENT_N.set(recent_n);
     FILTER_CACHE.set(Some((key, res.clone(), recent_n)));

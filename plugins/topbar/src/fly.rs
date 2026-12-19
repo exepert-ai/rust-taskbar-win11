@@ -17,8 +17,8 @@ pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 mod start_menu; // Start's own right-click menu
-#[allow(dead_code)] // used by Start's search (next commit)
 mod wsearch; // text inside files, through Windows Search
+mod files; // files, folders and text hits in Start's search
 use start_menu::*;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -84,6 +84,8 @@ enum Act {
     Store,      // the mod store banner, always at the top of Start
     SMenu(u8, u16, u8), // Start's right-click menu: panel (0 the menu, 1 its submenu), row, colour cell (0: the row)
     SMenuOff,           // all of Start beside the open menu: a click there only closes it
+    File(usize),        // a search's file, folder or text hit: index into files::file_rows
+    More(u8),           // "More" under a search section (0 apps, 1 files, 2 folders, 3 inside files)
 }
 
 #[derive(Clone, Copy)]
@@ -131,23 +133,20 @@ struct Conn {
 struct AppEntry {
     name: String,
     lower: String,
-    initials: String,
     path: Vec<u16>,
     path_str: String,
     is_store: bool,
     is_group: bool,
-    loose: bool,
     installed: u64, // when it was installed, unix seconds (0: not known)
 }
 
 impl AppEntry {
-    fn new(name: String, path: Vec<u16>, loose: bool) -> Self {
+    fn new(name: String, path: Vec<u16>) -> Self {
         let lower = name.to_lowercase();
-        let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
         let path_str = wstr(&path);
         let is_store = path_str.starts_with("shell:");
         let is_group = path_str.starts_with(GROUP);
-        Self { name, lower, initials, path, path_str, is_store, is_group, loose, installed: 0 }
+        Self { name, lower, path, path_str, is_store, is_group, installed: 0 }
     }
 }
 
@@ -410,8 +409,6 @@ pub fn note(s: &str) {
     NOTE.set(s.to_string());
 }
 
-static EXE_GEN: AtomicU64 = AtomicU64::new(0);
-static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
 
 struct NetworkSnapshot {
     nets: Vec<Net>,
@@ -465,6 +462,7 @@ pub(super) const HK_PAGE: i32 = 5_000_000; // the page switch
 pub(super) const HK_HEAD: i32 = 6_000_000; // + the group heading's item
 pub(super) const HK_MEMBER: i32 = 7_000_000; // + the member of the open folder card
 pub(super) const HK_CHROME: i32 = 8_000_000; // + 0 keyboard, 1 Mod store, 2 folder card title, 10 + n footer button n
+pub(super) const HK_FILE: i32 = 9_000_000; // + a search's file row; 900_000 + n: its "More" row n
 
 const CTX_W: i32 = 196; // right-click menu width, logical px
 const CTX_ROW: i32 = 34;
@@ -582,7 +580,17 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                             v.push((rc, Act::GroupHead(item)));
                         }
                     }
-                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } => {}
+                    StartNode::FileRow { fi, left, top, right, bottom, .. } => {
+                        if let Some(rc) = place(left, top, right, bottom, sy) {
+                            v.push((rc, Act::File(fi)));
+                        }
+                    }
+                    StartNode::MoreRow { section, left, top, right, bottom, .. } => {
+                        if let Some(rc) = place(left, top, right, bottom, sy) {
+                            v.push((rc, Act::More(section)));
+                        }
+                    }
+                    StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } | StartNode::Note { .. } => {}
                 }
             }
             if crate::opt(crate::Opt::StartStore) != 0 {
@@ -699,7 +707,7 @@ fn hover_places(rs: &[(RECT, Act)], old: Option<Act>, new: Option<Act>) -> Optio
     let (w, h) = size(Kind::Start);
     for a in [old, new].into_iter().flatten() {
         match a {
-            Act::PinSlot(_) | Act::PinItem(_) | Act::App(_) | Act::GroupHead(_) | Act::AllPage | Act::Keyboard | Act::Store | Act::Power(_) | Act::PinGroupMember(_) | Act::PinGroupTitle => {
+            Act::PinSlot(_) | Act::PinItem(_) | Act::App(_) | Act::File(_) | Act::More(_) | Act::GroupHead(_) | Act::AllPage | Act::Keyboard | Act::Store | Act::Power(_) | Act::PinGroupMember(_) | Act::PinGroupTitle => {
                 // the element where it is now (a margin for its edges); one gone from view shows nowhere
                 if let Some((rc, _)) = rs.iter().rev().find(|(_, b)| *b == a) {
                     v.push(RECT { left: rc.left - sc(2), top: rc.top - sc(2), right: rc.right + sc(2), bottom: rc.bottom + sc(2) });
@@ -1291,6 +1299,18 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
+        Act::File(i) => {
+            let sh = files::shown();
+            if let Some(h) = files::file_rows(&sh).get(i) {
+                // Ctrl+click: where it is
+                if GetKeyState(VK_CONTROL as i32) < 0 { files::reveal_file(&h.path) } else { files::open_file(&h.path) }
+                close();
+            }
+        }
+        Act::More(s) => {
+            files::expand(s as usize);
+            InvalidateRect(FH.get(), null(), 0);
+        }
         Act::PinGroupBackdrop => {
             commit_group_rename();
             OPEN_PIN_GROUP.set(None);
@@ -1837,6 +1857,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         close();
                         return 0;
                     }
+                } else if c == 10 && QUERY.with_borrow(|q| !q.is_empty()) {
+                    // Ctrl+Enter: the selected result's folder, the result picked in it
+                    if reveal_start_sel(size(Kind::Start).0) {
+                        close();
+                        return 0;
+                    }
+                } else if c == 9 && QUERY.with_borrow(|q| !q.is_empty()) {
+                    next_section(size(Kind::Start).0); // Tab: the first row of the next section
                 } else {
                     let mut changed = false;
                     QUERY.with_borrow_mut(|q| {
@@ -1867,7 +1895,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
                         SCROLL_Y.set(0);
                         SEL.set(0);
-                        find_loose_exes(hw);
+                        files::find_files(hw);
                     }
                 }
             }
@@ -2080,7 +2108,7 @@ mod hover_key_tests {
 
     #[test]
     fn hover_keys_of_different_kinds_never_meet() {
-        let mut starts = [HK_PIN, HK_ROW, HK_SLOT, HK_PAGE, HK_HEAD, HK_MEMBER, HK_CHROME];
+        let mut starts = [HK_PIN, HK_ROW, HK_SLOT, HK_PAGE, HK_HEAD, HK_MEMBER, HK_CHROME, HK_FILE];
         starts.sort();
         for pair in starts.windows(2) {
             assert!(pair[1] - pair[0] >= 1_000_000, "each kind has a million keys of its own");

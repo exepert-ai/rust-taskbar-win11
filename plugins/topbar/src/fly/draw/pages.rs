@@ -697,6 +697,64 @@ unsafe fn draw_pin_tile(dc: HDC, rc: RECT, item: &crate::start_pins::StartItem, 
     }
 }
 
+/// Whether a typed word is a filter (ext:pdf, size:>1mb, -word, "a phrase"): it shows in the accent colour.
+fn filter_word(w: &str) -> bool {
+    const KEYS: [&str; 18] = ["ext", "kind", "type", "file", "files", "folder", "folders", "dir", "in", "under", "size", "dm", "date", "modified", "datemodified", "sort", "content", "text"];
+    let w = w.trim_start_matches(['-', '!']);
+    w.starts_with('"') || w.split_once(':').is_some_and(|(k, _)| KEYS.contains(&k.to_ascii_lowercase().as_str()))
+}
+
+/// The search field's text: each word where it falls, filters in the accent; all of it in the accent while selected.
+unsafe fn draw_typed(dc: HDC, q: &str, rc: RECT, all: bool) {
+    if all || !q.split_whitespace().any(filter_word) {
+        text(dc, q, rc, if all { pal().accent } else { pal().text }, DT_LEFT);
+        return;
+    }
+    let width = |s: &str| -> i32 {
+        let u: Vec<u16> = s.encode_utf16().collect();
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(dc, u.as_ptr(), u.len() as i32, &mut sz);
+        sz.cx
+    };
+    let mut at = 0;
+    for w in q.split(' ') {
+        if !w.is_empty() {
+            let x = rc.left + width(&q[..at]);
+            if x < rc.right {
+                let neg = w.starts_with(['-', '!']) && w.len() > 1;
+                let c = if filter_word(w) || neg { pal().accent } else { pal().text };
+                text(dc, w, RECT { left: x, ..rc }, c, DT_LEFT);
+            }
+        }
+        at += w.len() + 1;
+    }
+}
+
+/// A soft accent behind the typed words in a row's name (`ranges`: char ranges from `query::highlights`), where `label`
+/// will draw the name left-aligned and centred in `rc` with font `f`.
+unsafe fn tint_matches(dc: HDC, f: HFONT, name: &str, rc: RECT, ranges: &[(usize, usize)], base: u32) {
+    if ranges.is_empty() {
+        return;
+    }
+    SelectObject(dc, f);
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let chars: Vec<char> = name.chars().collect();
+    let width = |n_chars: usize| -> (i32, i32) {
+        let n: usize = chars[..n_chars.min(chars.len())].iter().map(|c| c.len_utf16()).sum();
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(dc, units.as_ptr(), n as i32, &mut sz);
+        (sz.cx, sz.cy)
+    };
+    let (_, th) = width(chars.len());
+    let top = rc.top + (rc.bottom - rc.top - th) / 2;
+    for &(a, b) in ranges {
+        let (x0, x1) = (rc.left + width(a).0, (rc.left + width(b).0).min(rc.right));
+        if x1 > x0 {
+            fill(dc, RECT { left: x0 - sc(1), top, right: x1 + sc(1), bottom: top + th }, mix(base, pal().accent, 0.28), sc(4));
+        }
+    }
+}
+
 /// Start's hover highlight: there the moment the pointer is on it, gone in a short fade (anim.rs `hover_t`; at once with
 /// animations off) that only its own place draws again. A click still flashes it in the accent colour.
 unsafe fn sglow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
@@ -797,7 +855,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     } else if q.is_empty() {
         text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
     } else {
-        text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
+        draw_typed(dc, &q, r(64, 20, w - 64, 56), SELALL.get());
     }
     // a still caret: shows where the typing goes (#235)
     if renaming.is_none() {
@@ -885,19 +943,30 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     // where a held tile or group would land: before APPS is locked, as finding it lays Start out again, and with the
     // A-Z list under the pins or in a column that locks APPS too (on this thread: it waited for itself, for ever)
     let sec_mark = sec_drag.and_then(|d| sec_target(w, d, d.cur.0, d.cur.1)).map(|(_, mark)| mark);
+    // a search's file rows and how each reads, before APPS is locked (`shown` locks it itself)
+    let found = (!q.is_empty()).then(crate::fly::files::shown);
+    let file_rows: Vec<crate::fly::files::FileHit> = found.as_ref().map(|s| crate::fly::files::file_rows(s).into_iter().cloned().collect()).unwrap_or_default();
+    let typed = (!q.is_empty()).then(|| crate::fly::files::parse_typed(&q));
+    let now_l = crate::fly::files::now_local();
+    let files_pending = found.as_ref().is_some_and(|s| !s.asked) && crate::opt(crate::Opt::StartNoFiles) == 0;
     let apps = APPS.lock().unwrap();
 
     // Single scrollable viewport clipped cleanly between search/banner and power footer.
     let saved = SaveDC(dc);
     IntersectClipRect(dc, 0, sc(vp_top), sc(w), sc(vp_bot));
 
-    if layout.pin_count == 0 && layout.app_count == 0 {
+    if layout.pin_count == 0 && layout.app_count == 0 && layout.file_count == 0 {
         if q.is_empty() {
             text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有", es: "Todavía no hay nada aquí", de: "Hier ist noch nichts", fr: "Rien pour le moment", tr: "Şimdilik burada bir şey yok", tw: "這裡還沒有任何項目"), r(24, vp_top + START_HEADER_H, w - 24, vp_top + START_HEADER_H + 30), pal().text, DT_LEFT);
             text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükle", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增"), r(24, vp_top + START_HEADER_H + 30, w - 24, vp_top + START_HEADER_H + 58), pal().dim, DT_LEFT);
             text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」"), r(24, vp_top + START_HEADER_H + 58, w - 24, vp_top + START_HEADER_H + 86), pal().dim, DT_LEFT);
         } else {
-            text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式"), r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
+            let msg = if files_pending {
+                t!("Поиск файлов…", "Searching files…", ja: "ファイルを検索中…", pt: "Pesquisando arquivos…", zh: "正在搜索文件…", es: "Buscando archivos…", de: "Dateien werden gesucht …", fr: "Recherche de fichiers…")
+            } else {
+                t!("Ничего не найдено", "Nothing found", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat")
+            };
+            text(dc, msg, r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
         }
     }
 
@@ -1079,7 +1148,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 sglow(dc, HK_PIN + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
-            StartNode::AppRow { idx, left, top, right, bottom, tile } => {
+            StartNode::AppRow { idx, left, top, right, bottom, tile, big } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, pane_sy(layout.split, *left));
                 if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
                     continue;
@@ -1110,8 +1179,8 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 } else {
                     let ic = cached_icon(&app.path, px);
                     if !ic.is_null() {
-                        // a list row keeps its icon at most 28 px (tiles take the size chosen)
-                        let s = if *tile { px } else { px.min(sc(28)) };
+                        // a list row keeps its icon at most 28 px (tiles take the size chosen; a best match 40)
+                        let s = if *tile { px } else if *big { px.min(sc(40)) } else { px.min(sc(28)) };
                         let (ix, iy) = if *tile { ((rc.left + rc.right - s) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - s) / 2) };
                         draw_icon(dc, ic, ix, iy, s);
                     }
@@ -1122,8 +1191,25 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     SelectObject(dc, f_txt);
                     continue;
                 }
-                let name_r = RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(if layout.split.is_some() { 24 } else { 110 }), bottom: rc.bottom };
-                crate::fly::sprites::label(dc, f_apps.unwrap_or(f_txt), &app.name, name_r, pal().text, false);
+                let name_r = RECT { left: rc.left + sc(if *big { 64 } else { 52 }), top: rc.top, right: rc.right - sc(if layout.split.is_some() { 24 } else { 110 }), bottom: rc.bottom };
+                if *big {
+                    // the best match: the name, then what it is
+                    let mid = (rc.top + rc.bottom) / 2;
+                    let top_r = RECT { top: rc.top + sc(6), bottom: mid + sc(2), ..name_r };
+                    if let Some(tq) = &typed {
+                        tint_matches(dc, f_apps.unwrap_or(f_txt), &app.name, top_r, &winrust_common::query::highlights(&app.name, tq), base);
+                    }
+                    crate::fly::sprites::label(dc, f_apps.unwrap_or(f_txt), &app.name, top_r, pal().text, false);
+                    SelectObject(dc, f_small);
+                    let kind = if app.is_store { t!("Приложение из Store", "Store app", ja: "ストア アプリ") } else if folder.is_some() { t!("Папка меню «Пуск»", "Start menu folder", ja: "スタート メニューのフォルダー") } else { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") };
+                    text(dc, kind, RECT { top: mid, bottom: rc.bottom - sc(6), ..name_r }, pal().dim, DT_LEFT);
+                    SelectObject(dc, f_txt);
+                } else {
+                    if let Some(tq) = &typed {
+                        tint_matches(dc, f_apps.unwrap_or(f_txt), &app.name, name_r, &winrust_common::query::highlights(&app.name, tq), base);
+                    }
+                    crate::fly::sprites::label(dc, f_apps.unwrap_or(f_txt), &app.name, name_r, pal().text, false);
+                }
                 // a recently installed app: a small dot of the accent
                 if q.is_empty() && *idx < RECENT_N.get() {
                     let (cx, cy) = (rc.right - sc(14), (rc.top + rc.bottom) / 2);
@@ -1136,6 +1222,59 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                     SelectObject(dc, f_txt);
                 }
+            }
+            StartNode::FileRow { fi, left, top, right, bottom, big } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
+                    continue;
+                }
+                let Some(h) = file_rows.get(*fi) else { continue };
+                let sel = layout.pin_count + layout.app_count + *fi == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                if sel {
+                    fill(dc, rc, base, sc(8));
+                }
+                sglow(dc, HK_FILE + *fi as i32, !drag_on && over == Some(Act::File(*fi)), rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                if sel {
+                    fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                }
+                let s = if *big { px.min(sc(40)) } else { px.min(sc(28)) };
+                let ic = cached_icon(&wide(&h.path), px);
+                if !ic.is_null() {
+                    draw_icon(dc, ic, rc.left + sc(13), (rc.top + rc.bottom - s) / 2, s);
+                }
+                let mid = (rc.top + rc.bottom) / 2;
+                let text_l = rc.left + sc(if *big { 64 } else { 52 });
+                let name_r = RECT { left: text_l, top: rc.top + sc(5), right: rc.right - sc(120), bottom: mid + sc(3) };
+                if let Some(tq) = &typed {
+                    tint_matches(dc, f_apps.unwrap_or(f_txt), &h.name, name_r, &winrust_common::query::highlights(&h.name, tq), base);
+                }
+                crate::fly::sprites::label(dc, f_apps.unwrap_or(f_txt), &h.name, name_r, pal().text, false);
+                SelectObject(dc, f_small);
+                text(dc, &crate::fly::files::detail(h, now_l), RECT { left: text_l, top: mid, right: rc.right - sc(14), bottom: rc.bottom - sc(5) }, pal().dim, DT_LEFT);
+                // at the right: Enter while selected, else what found it
+                let tail = if sel { "Enter ↵" } else if h.text { t!("в тексте", "in the text", ja: "本文に一致") } else if h.dir { t!("Папка", "Folder", ja: "フォルダー") } else { "" };
+                text(dc, tail, RECT { left: rc.right - sc(120), top: rc.top + sc(5), right: rc.right - sc(14), bottom: mid + sc(3) }, pal().dim, DT_RIGHT);
+                SelectObject(dc, f_txt);
+            }
+            StartNode::MoreRow { section, more, left, top, right, bottom } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
+                    continue;
+                }
+                sglow(dc, HK_FILE + 900_000 + *section as i32, !drag_on && over == Some(Act::More(*section)), rc, pal().bg, hov, sc(8));
+                SelectObject(dc, f_small);
+                text(dc, &tf!("Ещё {} ›", "Show {} more ›", ja: "さらに {} 件 ›", more), RECT { left: rc.left + sc(52), ..rc }, pal().accent, DT_LEFT);
+                SelectObject(dc, f_txt);
+            }
+            StartNode::Note { text: note, left, top, right, bottom } => {
+                let rc = start_node_rect(*left, *top, *right, *bottom, sy);
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) || !in_frame(rc) {
+                    continue;
+                }
+                SelectObject(dc, f_small);
+                text(dc, note, rc, pal().dim, DT_LEFT);
+                SelectObject(dc, f_txt);
             }
         }
     }

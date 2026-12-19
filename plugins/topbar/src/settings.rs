@@ -651,6 +651,12 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Недавно установленные", "Recently installed", ja: "最近インストールしたもの", pt: "Instalados recentemente", zh: "最近安装", es: "Instalados recientemente", de: "Zuletzt installiert", fr: "Récemment installées"), crate::opt(Opt::StartNoRecent) == 0, || flip(Opt::StartNoRecent))
                     .hint(t!("за 14 дней, вверху списка", "last 14 days, at the top of the list", ja: "14 日以内、一覧の先頭").to_string())
                     .keys("new apps installed recent latest list"),
+                toggle(t!("Файлы в поиске", "Files in search", ja: "検索にファイルを表示", pt: "Arquivos na pesquisa", zh: "搜索中显示文件", es: "Archivos en la búsqueda", de: "Dateien in der Suche", fr: "Fichiers dans la recherche"), crate::opt(Opt::StartNoFiles) == 0, || flip(Opt::StartNoFiles))
+                    .hint(t!("из индекса rs-search: имена, размеры, даты", "from the rs-search index: names, sizes, dates", ja: "rs-search の索引から: 名前、サイズ、日付").to_string())
+                    .keys("search files folders documents index find ext kind size date"),
+                toggle(t!("Текст внутри файлов", "Text inside files", ja: "ファイル内の文字", pt: "Texto dentro dos arquivos", zh: "文件内的文字", es: "Texto dentro de archivos", de: "Text in Dateien", fr: "Texte dans les fichiers"), crate::opt(Opt::StartNoContent) == 0, || flip(Opt::StartNoContent))
+                    .hint(t!("через поиск Windows", "through Windows Search", ja: "Windows Search を使用").to_string())
+                    .keys("search content text inside documents pdf windows search"),
                 head(t!("Шрифты", "Fonts", ja: "フォント", pt: "Fontes", zh: "字体", es: "Fuentes", de: "Schriften", fr: "Polices")),
                 font_row(t!("Шрифт заголовков", "Headings font", ja: "見出しのフォント", pt: "Fonte dos títulos", zh: "标题字体", es: "Fuente de los títulos", de: "Schrift der Überschriften", fr: "Police des titres"), crate::fonts::HEADINGS),
                 font_row(t!("Шрифт названий приложений", "App names font", ja: "アプリ名のフォント", pt: "Fonte dos nomes dos apps", zh: "应用名称字体", es: "Fuente de los nombres de apps", de: "Schrift der App-Namen", fr: "Police des noms d’applications"), crate::fonts::APPS),

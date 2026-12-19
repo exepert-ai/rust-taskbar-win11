@@ -249,8 +249,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent }
-pub(crate) const OPTS: [(Opt, &str); 56] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent, StartNoFiles, StartNoContent }
+pub(crate) const OPTS: [(Opt, &str); 58] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -307,6 +307,8 @@ pub(crate) const OPTS: [(Opt, &str); 56] = [
     (Opt::StartRgbSpeed, "topbar-start-rgb-speed.txt"), // 0 normal (4 s), 1 slow (8 s), 2 fast (2 s)
     (Opt::StartHeadAbove, "topbar-start-head-above.txt"), // 1: group headings above their cards (Start11), not in them
     (Opt::StartNoRecent, "topbar-start-no-recent.txt"), // 1: no "Recently installed" at the top of the A-Z list
+    (Opt::StartNoFiles, "topbar-start-no-files.txt"), // 1: Start's search lists apps only, no files from the index
+    (Opt::StartNoContent, "topbar-start-no-content.txt"), // 1: no text-inside-files hits from Windows Search
 ];
 
 thread_local! {

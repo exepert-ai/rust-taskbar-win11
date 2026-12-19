@@ -44,6 +44,8 @@ pub(super) enum Cmd {
     AllApps(u32),
     IconSize(u32),
     StartSettings,
+    CopyPath,
+    Properties,
 }
 
 /// The submenus.
@@ -109,6 +111,8 @@ impl Row {
 pub(super) enum Target {
     App { path: String, name: String, pinned: bool, store: bool },
     Group { item: usize, name: String, folded: bool },
+    /// A file or folder found by a search.
+    File { path: String, name: String, dir: bool },
     Empty,
 }
 
@@ -162,6 +166,18 @@ pub(super) fn rows_for(t: &Target, f: &Facts) -> Vec<Row> {
             Row::sep(),
             Row::cmd("\u{E8AC}", t!("Переименовать группу", "Rename group", ja: "グループ名の変更", pt: "Renomear grupo", zh: "重命名分组", es: "Cambiar nombre del grupo", de: "Gruppe umbenennen", fr: "Renommer le groupe"), Cmd::RenameGroup),
             Row::sub("\u{E790}", t!("Цвет", "Colour", ja: "色", pt: "Cor", zh: "颜色", es: "Color", de: "Farbe", fr: "Couleur"), Sub::Colour),
+        ],
+        Target::File { path, .. } => vec![
+            Row::cmd("\u{E8A7}", t_open(), Cmd::Open),
+            Row::cmd("\u{ED25}", t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置"), Cmd::Reveal),
+            Row::cmd("\u{E8C8}", t!("Копировать путь", "Copy path", ja: "パスのコピー", pt: "Copiar caminho", zh: "复制路径", es: "Copiar ruta de acceso", de: "Pfad kopieren", fr: "Copier le chemin d’accès"), Cmd::CopyPath),
+            Row::sep(),
+            if start_pinned(path) {
+                Row::cmd("\u{E77A}", t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除"), Cmd::PinToggle)
+            } else {
+                Row::cmd("\u{E718}", t!("Добавить в Пуск", "Pin to Start", ja: "スタートにピン留め", pt: "Fixar no Iniciar", zh: "固定到开始菜单", es: "Anclar a Inicio", de: "An Start anheften", fr: "Épingler à Démarrer", tr: "Başlat'a sabitle", tw: "釘選到開始功能表", ko: "시작 메뉴에 고정"), Cmd::PinToggle)
+            },
+            Row::cmd("\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性", es: "Propiedades", de: "Eigenschaften", fr: "Propriétés"), Cmd::Properties),
         ],
         Target::Empty => vec![
             Row::cmd("\u{E971}", t!("Свернуть все группы", "Collapse all groups", ja: "すべてのグループを折りたたむ", pt: "Recolher todos os grupos", zh: "折叠所有分组", es: "Contraer todos los grupos", de: "Alle Gruppen zuklappen", fr: "Réduire tous les groupes"), Cmd::FoldAll).off_if(f.groups.is_empty()),
@@ -708,7 +724,12 @@ pub(super) fn target_of(a: Option<Act>, y: i32) -> Option<Target> {
             StartItem::Group { name, .. } => Some(Target::Group { item, folded: is_collapsed(name), name: name.clone() }),
             _ => None,
         },
-        Some(Act::Power(_) | Act::Keyboard | Act::Store | Act::AllPage) => None,
+        Some(Act::File(i)) => {
+            let sh = crate::fly::files::shown();
+            let h = crate::fly::files::file_rows(&sh).get(i).map(|h| (*h).clone())?;
+            Some(Target::File { path: h.path, name: h.name, dir: h.dir })
+        }
+        Some(Act::Power(_) | Act::Keyboard | Act::Store | Act::AllPage | Act::More(_)) => None,
         _ if y >= list_y() && y < start_vp_bottom() => Some(Target::Empty),
         _ => None,
     }
@@ -722,6 +743,7 @@ pub(super) unsafe fn open_for_selection(hw: HWND) {
     let spot = layout.nodes.iter().find_map(|n| match *n {
         StartNode::SectionTile { slot, left, bottom, .. } if sections_mode() && slot == sel => Some((Act::PinSlot(slot), left + 12, bottom - SCROLL_Y.get())),
         StartNode::AppRow { idx, left, bottom, .. } if sel >= layout.pin_count && idx == sel - layout.pin_count => Some((Act::App(idx), left + 12, bottom - pane_sy(layout.split, left))),
+        StartNode::FileRow { fi, left, bottom, .. } if sel >= layout.pin_count + layout.app_count && fi == sel - layout.pin_count - layout.app_count => Some((Act::File(fi), left + 12, bottom - SCROLL_Y.get())),
         _ => None,
     });
     let (target, at) = match spot {
@@ -739,6 +761,30 @@ pub(super) unsafe fn open_for_selection(hw: HWND) {
 unsafe fn run(hw: HWND, t: &Target, c: Cmd) -> bool {
     let changed = |hw: HWND| InvalidateRect(hw, null(), 0);
     match (t, c) {
+        (Target::File { path, .. }, Cmd::Open) => {
+            crate::fly::files::open_file(path);
+            return true;
+        }
+        (Target::File { path, .. }, Cmd::Reveal) => {
+            crate::fly::files::reveal_file(path);
+            return true;
+        }
+        (Target::File { path, .. }, Cmd::CopyPath) => {
+            crate::hist::set_text(hw, path);
+        }
+        (Target::File { path, .. }, Cmd::PinToggle) => start_toggle(path),
+        (Target::File { path, .. }, Cmd::Properties) => {
+            use windows_sys::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
+            let (verb, file) = (wide("properties"), wide(path));
+            let mut info: SHELLEXECUTEINFOW = zeroed();
+            info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.fMask = SEE_MASK_INVOKEIDLIST;
+            info.lpVerb = verb.as_ptr();
+            info.lpFile = file.as_ptr();
+            info.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&mut info);
+            return true;
+        }
         (Target::App { path, .. }, Cmd::Open) => {
             launch_path(path);
             return true;
@@ -874,6 +920,14 @@ unsafe fn paint_panel(dc: HDC, m: &Menu, p: &Panel, lvl: u8, hang: Option<usize>
                     _ => 0,
                 });
                 (name.clone(), tf!("Группа · {} прил.", "Group · {} apps", n))
+            }
+            Target::File { path, name, dir } => {
+                let ic = cached_icon(&wide(path), start_icon_px());
+                if !ic.is_null() {
+                    draw_icon(dc, ic, full.left + sc(16), top + sc(11), sc(30));
+                }
+                let folder = crate::fly::files::short_folder(path);
+                (name.clone(), if *dir { tf!("Папка · {}", "Folder · {}", folder) } else { folder })
             }
             Target::Empty => (String::new(), String::new()),
         };
