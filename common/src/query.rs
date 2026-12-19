@@ -477,7 +477,7 @@ pub fn kind_exts(kind: &str) -> Option<&'static [&'static str]> {
     let exts: &'static [&'static str] = match fold(kind).as_str() {
         "doc" | "docs" | "document" | "documents" => &["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub", "tex", "pages", "key", "numbers"],
         "pic" | "pics" | "picture" | "pictures" | "image" | "images" | "photo" | "photos" => &["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "psd", "ai", "avif", "jxl"],
-        "video" | "videos" | "movie" | "movies" => &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "flv", "mpg", "mpeg", "3gp", "ts", "mts", "m2ts"],
+        "video" | "videos" | "movie" | "movies" => &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "flv", "mpg", "mpeg", "3gp", "mts", "m2ts"] /* not .ts: TypeScript fills node_modules with millions */,
         "audio" | "music" | "sound" => &["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff", "aif", "alac", "mid", "midi"],
         "archive" | "archives" | "zip" => &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "iso", "cab", "tgz", "img", "dmg"],
         "code" | "source" => &["rs", "c", "h", "cpp", "hpp", "cc", "cs", "go", "py", "js", "mjs", "ts", "tsx", "jsx", "java", "kt", "swift", "rb", "php", "lua", "sh", "ps1", "json", "toml", "yaml", "yml", "xml", "html", "css", "scss", "sql", "zig", "vue", "svelte"],
