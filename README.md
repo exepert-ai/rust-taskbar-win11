@@ -58,6 +58,40 @@
 
 <p align="center"><img src="docs/screenshots/start-menu.webp" alt="Start's right-click menu on Microsoft Edge, with Move to group open: each group with its colour dot, the current one checked" width="620"></p>
 
+### Search: apps, files, folders and the text inside them
+
+- Typing in Start finds **apps, files and folders** on every NTFS drive, and **documents by the words inside them**. The **Best match** comes first, then a section each for Apps, Files, Folders and Inside files, each with "Show more".
+- **Files and folders** come from WinRust's own index (`rs.exe --serve`, one service per drive). It reads each drive's MFT directly: names, folders, sizes and modified dates. The USN journal then keeps it current, so new, renamed, grown and deleted files show within a second.
+- **Text inside documents** (PDF, Office, text files) comes from Windows Search's own index, when it is on.
+- **Precise:**
+  - Every typed word must match.
+  - Whole names come first, then name starts, word starts and initials ("vsc" finds Visual Studio Code).
+  - One- and two-letter words only count at a word start, so "ic" no longer finds "music".
+  - Words that appear side by side in the typed order rank first, and whole words beat the start of a longer one.
+  - Your own folders (Desktop, Documents, Downloads, OneDrive) come before AppData, Program Files and tool folders like `node_modules`, `.git` or `target`.
+  - Files you open from search come first next time.
+- **Each row:** the icon, the name with your words tinted, and its folder, size and date.
+- **Keys:**
+  - Enter opens and Ctrl+Enter opens the folder with the file selected.
+  - Tab jumps to the next section.
+  - Right-click (or Shift+F10) gives Open, Open file location, Copy path, Pin to Start and Properties.
+- **Fast:** a C: drive with 16 million files is scanned in about 23 s once. After that its saved index loads in under a second, and a search takes 30–90 ms.
+
+| Type | Finds |
+|---|---|
+| `ic akmal` | every word, best matches first |
+| `"exact words"` · `-word` · `a\|b` · `*.pdf` | a phrase · without a word · either · a whole-name pattern |
+| `ext:pdf;docx` · `kind:doc` (pic, video, audio, archive, code, app, font, 3d) | by extension or kind |
+| `file:` · `folder:` | only files, only folders |
+| `in:downloads` (documents, desktop, pictures, videos, music, home) · `C:\Projects\` | under a folder |
+| `akmal\ic` | a name under a folder whose name matches |
+| `size:>100mb` · `size:10mb..1gb` · `size:huge` | by size |
+| `dm:today` · `dm:week` · `dm:7d` · `dm:2026-11` · `dm:2025..2026` | by modified date |
+| `sort:new` · `sort:big` · `sort:name` | in that order |
+| `content:"two words"` | inside documents (Windows Search) |
+
+The same language works in the Alt+Space search card and in `rs <words>`. Both search options can be turned off in Bar settings › Start: **Files in search** and **Text inside files**.
+
 ### Recently installed, in a column
 
 - **All apps list:** below the pins, on its own page behind "All apps", or **a column at the left**, like Start11.
