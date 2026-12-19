@@ -257,8 +257,10 @@ pub(super) fn refresh_status() {
             // The empty-tray check below misses this when some icons already reached the bar.
             announce();
         }
-        if !up && n % 4 == 1 && opt(Opt::NoToasts) == 0 {
-            notif::poll(); // Explorer shows the pop-ups itself when it is there (#223)
+        // the count of unseen notifications on the clock, and the pop-ups when Explorer is not there to show them (#223)
+        let popups = !up && opt(Opt::NoToasts) == 0;
+        if n % 4 == 1 && (popups || opt(Opt::NoNoteBadge) == 0) {
+            notif::poll(popups);
         }
         // icons may still be missing (apps started before us, or explorer restarted): ask them to register again. Every
         // 4 s for the first minute, then once a minute: a PC with no tray apps at all should not wake every window in the

@@ -291,7 +291,7 @@ pub(super) unsafe fn role_fonts() -> [Option<HFONT>; 3] {
 }
 
 /// The ten fonts of the flyouts in this scale and these faces, made once.
-unsafe fn fonts() -> [HFONT; 10] {
+pub(super) unsafe fn fonts() -> [HFONT; 10] {
     let key = (SCALE.get().to_bits(), wide(ui_face()), wide(winrust_common::style::icon_face()));
     FONTS.with_borrow_mut(|cache| {
         if let Some((k, f)) = cache.as_ref() {

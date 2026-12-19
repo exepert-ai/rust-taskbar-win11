@@ -42,9 +42,12 @@ pub(super) fn weekday_initials() -> [&'static str; 7] {
     ]
 }
 
-/// The dismiss button of notification row `i`.
-pub(super) fn note_x(w: i32, i: i32) -> RECT {
-    r(w - 48, NOTE_Y + 48 + 56 * i, w - 20, NOTE_Y + 76 + 56 * i)
+/// The room the picked day's reminders take under the month: the title and the field, then a row each (three at most,
+/// "+n" under them for more). A day without any gives its rows to the notifications below.
+pub(super) fn rem_h() -> i32 {
+    let n = crate::rem::on_day(pick_day()).len();
+    let rows = n.min(REM_ROWS) as i32 + (n == 0 && REM_PAST.get()) as i32;
+    76 + 30 * rows + if n > REM_ROWS { 16 } else { 0 } + 8
 }
 
 /// Monday-first column of the 1st, and the days in month `m` of year `y`.

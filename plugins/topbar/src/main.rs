@@ -249,8 +249,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent, StartNoFiles, StartNoContent }
-pub(crate) const OPTS: [(Opt, &str); 58] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent, StartNoFiles, StartNoContent, NoNoteBadge }
+pub(crate) const OPTS: [(Opt, &str); 59] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -309,6 +309,7 @@ pub(crate) const OPTS: [(Opt, &str); 58] = [
     (Opt::StartNoRecent, "topbar-start-no-recent.txt"), // 1: no "Recently installed" at the top of the A-Z list
     (Opt::StartNoFiles, "topbar-start-no-files.txt"), // 1: Start's search lists apps only, no files from the index
     (Opt::StartNoContent, "topbar-start-no-content.txt"), // 1: no text-inside-files hits from Windows Search
+    (Opt::NoNoteBadge, "topbar-no-note-badge.txt"), // 1: no count of unseen notifications on the clock
 ];
 
 thread_local! {
@@ -832,8 +833,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         TILE_WINDOWS => tile_windows(),
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
         ALT_UP => alt_done(wp == 1),
+        // the count of unseen notifications changed: the clock again, here and on the other monitors' bars
+        TOAST if wp == 1 => {
+            InvalidateRect(hwnd, null(), 0);
+            second::invalidate();
+        }
         TOAST => {
-            let text = notif::FRESH.lock().unwrap().drain(..).map(|n| format!("{}\n{}", n.app, n.text)).collect::<Vec<_>>().join("\n\n");
+            let text = notif::FRESH.lock().unwrap().drain(..).map(|n| format!("{}\n{}", n.app, n.text())).collect::<Vec<_>>().join("\n\n");
             if !text.is_empty() && !fly::any_open() {
                 show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK));
                 SetTimer(hwnd, 6, 6000, None);
@@ -1082,6 +1088,7 @@ fn main() {
                 // "start": Start on its own (no bar); it stays open when another window takes the focus
                 fly::toggle(match p.as_str() {
                     "wifi" => fly::Kind::Wifi,
+                    "cal" => fly::Kind::Cal, // the clock's: TOPBAR_DEMO_NOTES=1 lists made-up notifications
                     "start" => fly::Kind::Start,
                     _ => fly::Kind::Quick,
                 });

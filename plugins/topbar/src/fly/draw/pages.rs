@@ -239,38 +239,10 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
             SelectObject(dc, f_small);
         }
         if rems.len() > REM_ROWS {
-            text(dc, &format!("+{}", rems.len() - REM_ROWS), r(20, CAL_H + 74 + 30 * REM_ROWS as i32 - 4, w - 20, CAL_H + REM_H), pal().dim, DT_RIGHT);
+            text(dc, &format!("+{}", rems.len() - REM_ROWS), r(20, CAL_H + 74 + 30 * REM_ROWS as i32, w - 20, CAL_H + rem_h() - 8), pal().dim, DT_RIGHT);
         }
-        // notifications
-        fill(dc, r(16, NOTE_Y - 2, w - 16, NOTE_Y - 1), pal().line, 0);
-        SelectObject(dc, f_semi);
-        text(dc, t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림"), r(20, NOTE_Y + 6, w - 120, NOTE_Y + 34), pal().text, DT_LEFT);
-        let list = crate::notif::LIST.lock().unwrap().clone();
-        match list.as_deref() {
-            Some([_, ..]) => {
-                let clear = r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34);
-                g(Act::NoteClear, clear, pal().bg, pal().hover, sc(8));
-                SelectObject(dc, f_small);
-                text(dc, t!("Очистить", "Clear all", ja: "すべて消去", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除"), clear, pal().dim, DT_CENTER);
-                for (i, n) in list.iter().flatten().take(crate::notif::ROWS).enumerate() {
-                    let top = NOTE_Y + 40 + 56 * i as i32;
-                    g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
-                    SelectObject(dc, f_label);
-                    text(dc, &n.app, r(24, top + 6, w - 56, top + 24), pal().text, DT_LEFT);
-                    SelectObject(dc, f_small);
-                    text(dc, &n.text, r(24, top + 26, w - 56, top + 44), pal().dim, DT_LEFT);
-                    let x = note_x(w, i as i32);
-                    g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
-                    SelectObject(dc, f_gs);
-                    text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
-                }
-            }
-            other => {
-                SelectObject(dc, f_small);
-                let msg = if other.is_some() { t!("Новых уведомлений нет", "No new notifications", ja: "新しい通知はありません", pt: "Nenhuma notificação nova", zh: "没有新通知", es: "No hay notificaciones nuevas", de: "Keine neuen Benachrichtigungen", fr: "Aucune nouvelle notification", tr: "Yeni bildirim yok", tw: "沒有新通知") } else { t!("Windows не отдаёт уведомления", "Windows does not share notifications", ja: "Windows が通知を共有していません", pt: "O Windows não compartilha as notificações", zh: "Windows 未提供通知", es: "Windows no comparte las notificaciones", de: "Windows gibt keine Benachrichtigungen weiter", fr: "Windows ne partage pas les notifications", tr: "Windows bildirimleri paylaşmıyor", tw: "Windows 未提供通知") };
-                text(dc, msg, r(16, NOTE_Y + 72, w - 16, NOTE_Y + 100), pal().dim, DT_CENTER);
-            }
-        }
+        // notifications (fly/notes.rs)
+        notes::paint(dc, w, f_txt, f_small, f_glyph, f_semi, f_gs, f_label);
 }
 
 pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {

@@ -19,6 +19,7 @@ mod resize; // Start resized by its edges and Ctrl+arrows
 mod start_menu; // Start's own right-click menu
 mod wsearch; // text inside files, through Windows Search
 mod files; // files, folders and text hits in Start's search
+mod notes; // the notifications under the calendar
 use start_menu::*;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -67,8 +68,14 @@ enum Act {
     RemAdd,
     RemDel(usize), // the picked day's reminder, by row
     Note(u32), // dismiss this notification
-    NoteOpen(u32), // read it in full (#339)
+    NoteOpen(u32), // open the app that sent it (or show all of its text)
     NoteClear,
+    NoteText(u32),      // a card's ˅: all of its text, or two lines again
+    NoteGroup(u64),     // an app's stack opens, or its open group closes (by notif::key_hash)
+    NoteGroupClear(u64), // the × of a stack or an open group: all of that app's
+    NoteMenu(u8),       // a row of a notification's right-click menu
+    NoteUndo,           // "Undo" after turning an app's notifications off
+    NoteThumb,          // the list's scrollbar
     App(usize), // index into the filtered list
     PinItem(usize), // top-level Pinned Start App or Pinned Group index
     PinGroupBackdrop, // dimmed area behind an open Pinned Group card
@@ -419,10 +426,7 @@ struct NetworkSnapshot {
 // ---------- geometry ----------
 
 const CAL_H: i32 = 340; // the month
-const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
-const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
-const NOTE_Y: i32 = CAL_H + REM_H; // the notifications start below the reminders
-const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
+const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month (rem_h: the room they take)
 
 /// Wi-Fi panel rows in logical px: (top, bottom) per network (the connected one is a taller card),
 /// y of the "Other networks" label, and the panel height.
@@ -506,13 +510,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             }));
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
-            if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
-                v.push((r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34), Act::NoteClear));
-                v.extend(list.iter().take(crate::notif::ROWS).enumerate().flat_map(|(i, n)| {
-                    let top = NOTE_Y + 40 + 56 * i as i32;
-                    [(r(14, top, w - 14, top + 50), Act::NoteOpen(n.id)), (note_x(w, i as i32), Act::Note(n.id))]
-                }));
-            }
+            v.extend(notes::rects(w));
             v
         }
         Kind::Wifi => {
@@ -797,8 +795,10 @@ pub fn close() {
     PIN_DRAG.set(None);
     clear_tile_glide();
     let h = FH.replace(null_mut());
-    if FLY.replace(None) == Some(Kind::Start) {
-        start_changed();
+    match FLY.replace(None) {
+        Some(Kind::Start) => start_changed(),
+        Some(Kind::Cal) => crate::notif::viewing(false),
+        _ => {}
     }
     START_HW.store(0, Relaxed);
     READ_TARGET.store(0, Relaxed);
@@ -1000,7 +1000,11 @@ pub fn toggle(k: Kind) {
                 read_volume();
                 crate::quick::refresh();
             }
-            Kind::Cal => crate::notif::refresh(),
+            Kind::Cal => {
+                crate::notif::refresh();
+                notes::reset(); // the list from the top, and the flyout's height for what there is now
+                crate::notif::viewing(true);
+            }
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 names_load();
@@ -1037,6 +1041,9 @@ pub fn toggle(k: Kind) {
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         if hw.is_null() { return; }
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
+        if k == Kind::Cal {
+            START_HW.store(hw as isize, Relaxed); // the icons of the notifications' apps arrive here too
+        }
         if k == Kind::Start {
             // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
             DragAcceptFiles(hw, 1);
@@ -1233,9 +1240,25 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             (y, m) = if m < 1 { (y - 1, 12) } else if m > 12 { (y + 1, 1) } else { (y, m) };
             CAL.set((y, m));
         }
-        Act::Note(id) => crate::notif::dismiss(id),
-        Act::NoteOpen(id) => crate::notif::open(id),
-        Act::NoteClear => crate::notif::clear(),
+        Act::Note(id) => notes::dismiss(id, size(Kind::Cal).0),
+        Act::NoteOpen(id) => {
+            if crate::notif::open_app(id) {
+                close();
+                return;
+            }
+            notes::toggle_text(id); // no app to open: all of its text instead
+        }
+        Act::NoteClear => notes::clear_all(size(Kind::Cal).0),
+        Act::NoteText(id) => notes::toggle_text(id),
+        Act::NoteGroup(g) => notes::toggle_group(g, size(Kind::Cal).0),
+        Act::NoteGroupClear(g) => notes::clear_group(g, size(Kind::Cal).0),
+        Act::NoteMenu(j) => {
+            if notes::menu_pick(j, size(Kind::Cal).0) {
+                close(); // an app opened, or Windows' settings
+            }
+        }
+        Act::NoteUndo => notes::undo(),
+        Act::NoteThumb => {} // held in WM_LBUTTONDOWN
         Act::CalToday => {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -1539,6 +1562,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER => {
             if k == Kind::Cal {
                 crate::notif::refresh();
+                if notes::refit() {
+                    resize_state_panel(hw, k); // opened before the list was read: now it fits what there is
+                }
             }
             if k == Kind::Quick {
                 QUICK_READ.with_borrow_mut(|slot| slot.requested = true);
@@ -1552,6 +1578,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_CAPTURECHANGED => {
+            notes::thumb_up();
             if resizing() {
                 finish(hw); // the capture went elsewhere: keep the size reached
             }
@@ -1562,6 +1589,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE => {
+            if notes::thumb_held() {
+                notes::thumb_move(y, size(k).0);
+                InvalidateRect(hw, null(), 0);
+            }
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
@@ -1633,6 +1664,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let hit = act_at(k, x, y);
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
+            } else if k == Kind::Cal && notes::menu_open() && !matches!(hit, Some((_, Act::NoteMenu(_)))) {
+                notes::close_menu(); // the same for a notification's menu
+            } else if let Some((_, Act::NoteThumb)) = hit {
+                notes::thumb_down(y);
+                SetCapture(hw);
             } else if let Some((rc, a)) = hit {
                 // a tile acts when the button comes up: until then it may be a drag
                 if let Act::Tile(i) = a {
@@ -1683,6 +1719,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     crate::restart_menu(if vert() { at.y } else { at.x });
                     return 0;
                 }
+                (Kind::Cal, Some((_, Act::NoteOpen(id) | Act::Note(id) | Act::NoteText(id)))) => notes::open_menu(id, x, y, size(k).0),
+                (Kind::Cal, Some((_, Act::NoteGroup(g) | Act::NoteGroupClear(g)))) => notes::open_menu_group(g, x, y, size(k).0),
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
@@ -1705,6 +1743,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_LBUTTONUP => {
+            if notes::thumb_held() {
+                notes::thumb_up();
+                ReleaseCapture();
+            }
             if let Some(d) = SEC_DRAG.take() {
                 if d.active {
                     ReleaseCapture();
@@ -1746,6 +1788,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             ScreenToClient(hw, &mut pt);
             menu_wheel(hw, (wp >> 16) as i16 > 0, ((pt.x as f32 / SCALE.get()) as i32, (pt.y as f32 / SCALE.get()) as i32));
         }
+        WM_MOUSEWHEEL if k == Kind::Cal => {
+            let mut pt = POINT { x, y };
+            ScreenToClient(hw, &mut pt);
+            if notes::wheel((wp >> 16) as i16 > 0, (pt.x, pt.y), size(k).0) {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
         WM_MOUSEWHEEL => {
             if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() {
                 let up = (wp >> 16) as i16 > 0;
@@ -1761,6 +1810,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let cur = scroll.get();
                 scroll.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
                 clear_tile_glide();
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        // the notifications: arrows, Enter, Delete, Esc, and their menu's keys
+        WM_KEYDOWN if k == Kind::Cal => {
+            if let Some(close_it) = notes::key(wp as u16, size(k).0) {
+                if close_it {
+                    close();
+                    return 0;
+                }
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_CONTEXTMENU if k == Kind::Cal && lp == -1 => {
+            if notes::menu_for_focus(size(k).0) {
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -1783,10 +1847,12 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 InvalidateRect(hw, null(), 0);
             }
         }
+        WM_CHAR if k == Kind::Cal && notes::skip_char() => {} // Enter / Esc the notifications took
         WM_CHAR => {
             let c = wp as u32;
             if k == Kind::Cal && c != 27 {
-                // typing in the calendar goes to the reminder field
+                // typing in the calendar goes to the reminder field (and the notifications let go of the keys)
+                notes::blur();
                 REM_PAST.set(false);
                 match c {
                     13 => rem_commit(),
@@ -2108,7 +2174,7 @@ mod hover_key_tests {
 
     #[test]
     fn hover_keys_of_different_kinds_never_meet() {
-        let mut starts = [HK_PIN, HK_ROW, HK_SLOT, HK_PAGE, HK_HEAD, HK_MEMBER, HK_CHROME, HK_FILE];
+        let mut starts = [HK_PIN, HK_ROW, HK_SLOT, HK_PAGE, HK_HEAD, HK_MEMBER, HK_CHROME, HK_FILE, notes::HK_NOTE, notes::HK_NOTE_G];
         starts.sort();
         for pair in starts.windows(2) {
             assert!(pair[1] - pair[0] >= 1_000_000, "each kind has a million keys of its own");
