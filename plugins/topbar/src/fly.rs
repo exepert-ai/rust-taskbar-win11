@@ -17,6 +17,8 @@ pub(crate) use start::{card_palette, card_tint, clear_group_colors, group_color_
 use bench::*;
 mod resize; // Start resized by its edges and Ctrl+arrows
 mod start_menu; // Start's own right-click menu
+#[allow(dead_code)] // used by Start's search (next commit)
+mod wsearch; // text inside files, through Windows Search
 use start_menu::*;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
