@@ -1,6 +1,7 @@
 //! Client of the rust-search service (rs.exe --serve): one named pipe per indexed drive. Shared by rs, rs-launcher and topbar,
 //! so asking for files never needs a new process.
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -301,9 +302,220 @@ pub fn ask_all(q: &str) -> Vec<String> {
     out
 }
 
+// ---------- the v2 form: sizes, dates and ranks, with filters ----------
+
+/// What every drive's service found for one query, merged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub hits: Vec<crate::query::Hit>,
+    /// How many matched in all, on every drive.
+    pub total: usize,
+    /// Some drive's service answered (none: file search is off).
+    pub answered: bool,
+}
+
+/// Reads a v2 reply (`#v2 \t total \t ms`, then hits); None: not one (a service from before v2).
+pub fn parse_v2(reply: &str) -> Option<(Vec<crate::query::Hit>, usize)> {
+    let mut lines = reply.lines();
+    let head = lines.next()?;
+    let mut f = head.strip_prefix("#v2\t")?.split('\t');
+    let total = f.next()?.parse().ok()?;
+    Some((lines.filter_map(crate::query::Hit::parse).collect(), total))
+}
+
+/// Asks every drive for `q` (`text`: what was typed, for a service from before v2, which then gets the plain words and
+/// gives paths alone). `id`: this client and its request number (a newer one stops an older search). Hits are merged
+/// best first: the match class, then how often and lately the user opened them from search (never across a class), then
+/// the rest of the service's rank, newer, shorter.
+pub fn ask_all_v2(q: &crate::query::Query, text: &str, id: &str, max: usize) -> Found {
+    let found = ask_all_v2_as(q, text, id, max);
+    // words of one or two letters match only at word starts; when no drive has such a match, inside words too
+    let short = q.terms.iter().any(|t| t.alts.iter().any(|p| matches!(p, crate::query::Pat::Word(w) if w.chars().count() <= 2)));
+    if found.total == 0 && found.answered && q.strict && short {
+        let mut loose = q.clone();
+        loose.strict = false;
+        return ask_all_v2_as(&loose, text, id, max);
+    }
+    found
+}
+
+fn ask_all_v2_as(q: &crate::query::Query, text: &str, id: &str, max: usize) -> Found {
+    use crate::query::{Hit, Matcher, place_of, rank};
+    let rules = excludes();
+    let wire = q.to_wire(id, max);
+    let mut out = Found::default();
+    let m = Matcher::new(q);
+    for d in drive_letters() {
+        let mine: Vec<&Exclude> = rules.iter().filter(|r| r.drive.is_none_or(|x| x == d)).collect();
+        if mine.iter().any(|r| r.hides_drive(d)) {
+            continue;
+        }
+        let Some(Ok(reply)) = ask(d, &request(&wire, &mine)) else { continue };
+        out.answered = true;
+        match parse_v2(&reply) {
+            Some((hits, total)) => {
+                out.total += total;
+                out.hits.extend(hits.into_iter().filter(|h| !hidden(&rules, &h.path)));
+            }
+            None => {
+                // an older service: the typed words, paths only; ranked here by name and place
+                let Some(Ok(plain)) = ask_excluding(d, text, &rules) else { continue };
+                for p in plain.lines().filter(|l| !l.is_empty() && !l.starts_with("... ")) {
+                    let name = p.rsplit('\\').next().unwrap_or(p);
+                    if let Some(s) = m.name(name, None) {
+                        out.total += 1;
+                        out.hits.push(Hit { path: p.to_string(), dir: false, size: 0, modified: 0, rank: rank(s, place_of(p)) });
+                    }
+                }
+            }
+        }
+    }
+    let used = frecency();
+    let boost = |h: &Hit| used.get(&h.path.to_lowercase()).copied().unwrap_or(0.0).min(8.0);
+    out.hits.sort_by(|a, b| {
+        (a.rank >> 16)
+            .cmp(&(b.rank >> 16))
+            .then(boost(b).total_cmp(&boost(a)))
+            .then(a.rank.cmp(&b.rank))
+            .then(b.modified.cmp(&a.modified))
+            .then(a.path.len().cmp(&b.path.len()))
+    });
+    out.hits.truncate(max);
+    out
+}
+
+/// "Now" for `dm:`: this PC's clock and its time zone's offset now.
+pub fn now_local() -> crate::query::Now {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    let bias = tz.Bias + if id == 2 { tz.DaylightBias } else { tz.StandardBias }; // minutes: UTC = local + bias
+    crate::query::Now { unix: now_secs(), offset: -(bias as i64) * 60 }
+}
+
+/// A search as typed, ready to ask: parsed with `dm:` against now, `in:` names made this user's folders.
+pub fn parse_typed(text: &str) -> crate::query::Query {
+    let mut q = crate::query::parse(text, now_local());
+    q.resolve_in(known_folder);
+    q
+}
+
+/// A user folder by the name typed after `in:` (downloads, documents, desktop, pictures, videos, music, home, onedrive),
+/// as this user's own path.
+pub fn known_folder(name: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath};
+    let id = match name {
+        "downloads" | "download" | "dl" => &FOLDERID_Downloads,
+        "documents" | "document" | "docs" => &FOLDERID_Documents,
+        "desktop" => &FOLDERID_Desktop,
+        "pictures" | "photos" | "images" => &FOLDERID_Pictures,
+        "videos" | "movies" => &FOLDERID_Videos,
+        "music" => &FOLDERID_Music,
+        "home" | "profile" | "me" => return std::env::var("USERPROFILE").ok(),
+        "onedrive" => return std::env::var("OneDrive").ok(),
+        _ => return None,
+    };
+    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let ok = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } == 0;
+    let out = ok.then(|| unsafe {
+        let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    });
+    if !p.is_null() {
+        unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(p as _) };
+    }
+    out
+}
+
+// ---------- what the user opens from search ----------
+
+/// How often and lately each file was opened from search: `%LOCALAPPDATA%\WinRust\search-frecency.tsv`, one
+/// `weight \t unix seconds \t path` per line. A weight halves every 14 days; at most 500 files are kept.
+fn frecency_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("WinRust").join("search-frecency.tsv"))
+}
+
+const HALF_LIFE: f64 = 14.0 * 86400.0;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn read_frecency(text: &str) -> Vec<(f64, u64, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.to_string()))
+        })
+        .collect()
+}
+
+/// A weight as it stands `now` (it fades by half every 14 days).
+fn decayed(weight: f64, at: u64, now: u64) -> f64 {
+    weight * 0.5f64.powf(now.saturating_sub(at) as f64 / HALF_LIFE)
+}
+
+/// Each opened path (lower case) and its weight now.
+pub fn frecency() -> HashMap<String, f64> {
+    let now = now_secs();
+    frecency_file()
+        .and_then(|f| fs::read_to_string(f).ok())
+        .map(|t| read_frecency(&t).into_iter().map(|(w, at, p)| (p.to_lowercase(), decayed(w, at, now))).collect())
+        .unwrap_or_default()
+}
+
+/// The list after `path` was opened `now`: its weight faded and one added (twice within 30 s counts once).
+fn noted(list: Vec<(f64, u64, String)>, path: &str, now: u64) -> Vec<(f64, u64, String)> {
+    let mut v: Vec<(f64, u64, String)> = list.into_iter().map(|(w, at, p)| (decayed(w, at, now), now, p)).collect();
+    match v.iter_mut().find(|e| e.2.eq_ignore_ascii_case(path)) {
+        Some(e) => e.0 += 1.0,
+        None => v.push((1.0, now, path.to_string())),
+    }
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.truncate(500);
+    v
+}
+
+/// Counts an open of `path` from search.
+pub fn frecency_note(path: &str) {
+    let Some(f) = frecency_file() else { return };
+    let now = now_secs();
+    let list = fs::read_to_string(&f).map(|t| read_frecency(&t)).unwrap_or_default();
+    if list.iter().any(|(_, at, p)| p.eq_ignore_ascii_case(path) && now.saturating_sub(*at) < 30) {
+        return;
+    }
+    let text: String = noted(list, path, now).iter().map(|(w, at, p)| format!("{w:.3}\t{at}\t{p}\n")).collect();
+    if let Some(dir) = f.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let tmp = f.with_extension("tmp");
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &f);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_replies_are_read_and_old_ones_are_not() {
+        let h = crate::query::Hit { path: r"C:\a\IC.pdf".into(), dir: false, size: 7, modified: 9, rank: 3 };
+        let (hits, total) = parse_v2(&format!("#v2\t12\t4\n{}\n", h.line())).unwrap();
+        assert_eq!((hits, total), (vec![h], 12));
+        assert!(parse_v2("C:\\a\\IC.pdf\n").is_none());
+    }
+
+    #[test]
+    fn frecency_fades_and_counts() {
+        assert!((decayed(4.0, 0, 14 * 86400) - 2.0).abs() < 1e-9, "half after 14 days");
+        let v = noted(Vec::new(), r"C:\a.pdf", 1000);
+        let v = noted(v, r"c:\A.PDF", 1000);
+        assert_eq!(v.len(), 1);
+        assert!((v[0].0 - 2.0).abs() < 1e-9);
+        let v = noted(v, r"C:\b.pdf", 1000 + 28 * 86400);
+        assert_eq!(v[0].2, r"C:\b.pdf", "a fresh open beats two opens four weeks ago (2 -> 0.5)");
+    }
 
     #[test]
     fn start_menu_app_on_c_beats_a_drive_results() {

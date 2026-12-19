@@ -252,6 +252,8 @@ pub struct NameScore {
     pub worst: Class,
     /// The words come in the typed order, side by side ("IC AKMAL ALIF" for "ic akmal"): false sorts first.
     pub apart: bool,
+    /// Words that matched only the start of a longer word ("code" in "codex"): fewer sorts first.
+    pub partial: u8,
     /// All classes added up.
     pub sum: u8,
 }
@@ -259,8 +261,35 @@ pub struct NameScore {
 impl NameScore {
     /// One number, smaller is better (what the service sends; the place and the date come after it).
     pub fn key(self) -> u32 {
-        (self.worst as u32) << 12 | (self.apart as u32) << 8 | self.sum as u32
+        (self.worst as u32) << 12 | (self.apart as u32) << 11 | (self.partial.min(7) as u32) << 8 | self.sum as u32
     }
+}
+
+/// `t` (folded) is a whole word of `name`: it starts a word and the word ends with it ("code" in "Visual_Studio_Code",
+/// not in "codex").
+fn whole_word(name: &str, t: &str) -> bool {
+    if t.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && t.is_ascii() {
+        let (h, n) = (name.as_bytes(), t.as_bytes());
+        if n.len() > h.len() {
+            return false;
+        }
+        return (0..=h.len() - n.len()).any(|i| {
+            h[i..i + n.len()].iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b)
+                && (i == 0 || boundary_ascii(h[i - 1], h[i]))
+                && (i + n.len() == h.len() || !h[i + n.len()].is_ascii_alphanumeric() || boundary_ascii(h[i + n.len() - 1], h[i + n.len()]))
+        });
+    }
+    let orig: Vec<char> = name.chars().collect();
+    let low: Vec<char> = orig.iter().map(|&c| fold_char(c)).collect();
+    let tv: Vec<char> = t.chars().collect();
+    tv.len() <= low.len()
+        && (0..=low.len() - tv.len()).any(|i| {
+            let end = i + tv.len();
+            low[i..end] == tv[..] && boundary(i.checked_sub(1).map(|j| orig[j]), orig[i]) && (end == orig.len() || !orig[end].is_alphanumeric() || boundary(Some(orig[end - 1]), orig[end]))
+        })
 }
 
 /// A query made ready to test many names: its letters' mask and folded words.
@@ -287,17 +316,22 @@ impl<'a> Matcher<'a> {
         if m.unwrap_or_else(|| mask(name)) & self.need != self.need {
             return None;
         }
-        let (mut worst, mut sum) = (Class::Exact, 0u8);
+        let (mut worst, mut sum, mut partial) = (Class::Exact, 0u8, 0u8);
         for t in &self.q.terms {
             let c = t.alts.iter().filter_map(|p| class(name, p, self.q.strict)).min()?;
             worst = worst.max(c);
             sum = sum.saturating_add(c as u8);
+            let whole = c == Class::Exact || t.alts.iter().any(|p| match p {
+                Pat::Word(w) | Pat::Phrase(w) => whole_word(name, w),
+                Pat::Glob(_) => true,
+            });
+            partial += !whole as u8;
         }
         if self.q.not.iter().any(|t| t.alts.iter().any(|p| class(name, p, false).is_some())) {
             return None;
         }
         let apart = self.phrase.len() >= 2 && self.phrase.len() == self.q.terms.len() && !side_by_side(name, &self.phrase);
-        Some(NameScore { worst, apart, sum })
+        Some(NameScore { worst, apart, partial, sum })
     }
 }
 
@@ -1031,6 +1065,14 @@ mod tests {
     }
 
     #[test]
+    fn whole_words_beat_the_start_of_a_longer_word() {
+        let got = order("visual code", &["codex-structured-real-cli-visuals.test.ts", "Visual_Studio_Code.py"]);
+        assert_eq!(got[0], "Visual_Studio_Code.py");
+        assert!(whole_word("Visual_Studio_Code.py", "code") && !whole_word("codex.ts", "code"));
+        assert!(whole_word("AnnualReport.pdf", "annual") && whole_word("Résumé final.pdf", "résumé"));
+    }
+
+    #[test]
     fn every_word_must_match_and_excluded_words_must_not() {
         let names = ["Visual Studio Code.lnk", "Visual Basic.lnk", "Code Notes.txt"];
         assert_eq!(order("visual code", &names), ["Visual Studio Code.lnk"]);
@@ -1158,8 +1200,8 @@ mod tests {
 
     #[test]
     fn ranks_put_the_match_before_the_place() {
-        let good = NameScore { worst: Class::Prefix, apart: false, sum: 1 };
-        let worse = NameScore { worst: Class::WordStart, apart: false, sum: 2 };
+        let good = NameScore { worst: Class::Prefix, apart: false, partial: 0, sum: 1 };
+        let worse = NameScore { worst: Class::WordStart, apart: false, partial: 0, sum: 2 };
         assert!(rank(good, Place::Junk) < rank(worse, Place::Mine));
         assert!(rank(good, Place::Mine) < rank(good, Place::Junk));
     }

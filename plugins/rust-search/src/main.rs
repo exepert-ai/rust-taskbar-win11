@@ -20,7 +20,7 @@ use std::{
 mod common;
 mod index;
 use common::*;
-use index::{Answer, F_DIR, F_HIDDEN, F_REPARSE, Index, REC_MASK, search_or_loosen};
+use index::{Answer, F_DIR, F_HIDDEN, F_REPARSE, Index, REC_MASK, search, search_or_loosen};
 use winrust_common::{
     mft,
     query::{self, Now, Query},
@@ -374,14 +374,9 @@ fn save(drive: char, sh: &RwLock<Shared>) {
 
 const SAVE_EVERY: Duration = Duration::from_secs(600);
 
-/// "Now" for `dm:` in a plain request: this PC's clock and its time zone's offset now.
+/// "Now" for `dm:` in a plain request: this PC's clock and its time zone.
 fn now() -> Now {
-    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
-    let id = unsafe { GetTimeZoneInformation(&mut tz) };
-    let bias = tz.Bias + if id == 2 { tz.DaylightBias } else { tz.StandardBias }; // minutes, UTC = local + bias
-    Now { unix, offset: -(bias as i64) * 60 }
+    winrust_common::search::now_local()
 }
 
 /// A plain request (the typed text alone, from older clients and `rs <words>`): up to SHOW paths and "... N more".
@@ -440,7 +435,7 @@ fn newer_arrived(client: &str, seq: u64) -> bool {
 fn answer(sh: &RwLock<Shared>, drive: char, req: &str) -> String {
     let (first, rest) = req.split_once('\n').unwrap_or((req, ""));
     let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
-    let Some((mut q, id, max)) = Query::from_wire(first) else {
+    let Some((q, id, max)) = Query::from_wire(first) else {
         return if first.trim().is_empty() { String::new() } else { render_v1(&sh.read().unwrap().idx, drive, first, &rules) };
     };
     let who = client_seq(&id);
@@ -451,7 +446,8 @@ fn answer(sh: &RwLock<Shared>, drive: char, req: &str) -> String {
     }
     let stop = || who.as_ref().is_some_and(|(c, s)| newer_arrived(c, *s));
     let t = Instant::now();
-    match search_or_loosen(&sh.read().unwrap().idx, drive, &mut q, &rules, max, &stop) {
+    // as asked: whether short words may match inside words is the client's call, over every drive (loose=1)
+    match search(&sh.read().unwrap().idx, drive, &q, &rules, max, &stop) {
         Some(a) => render_v2(&a, t.elapsed().as_millis()),
         None => "#v2\t0\t0\tstopped\n".to_string(), // a newer request took over
     }
