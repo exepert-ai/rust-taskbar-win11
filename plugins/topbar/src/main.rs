@@ -36,6 +36,8 @@ mod link; // the network icon's state: which connection is in use (pure, tested 
 mod status;
 mod run;
 mod snip; // which capture hotkey the bar owns (pure: host-tested)
+mod capture_keys; // other screenshot apps' keys and how long a flyout waits for their shot (pure: host-tested)
+mod handoff; // those keys while Start or Bar settings has the keyboard
 mod shot;
 mod lang;
 mod settings;
@@ -203,6 +205,8 @@ const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (w
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
 const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
+const CAPTURE_HANDOFF: u32 = WM_APP + 24; // posted by the keyboard hook: another app's screenshot key while ours has the keyboard (wp vk, lp modifiers)
+const CAPTURE_KEY: u32 = WM_APP + 25; // posted by the keyboard hook: the key pressed while Bar settings waits for one (wp vk, lp modifiers)
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 
 /// Windows' own Win+Space switcher lives in Explorer (#400: seen as the shell with no taskbar but ours).
@@ -848,6 +852,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         SNIP if wp == 1 && opt(Opt::PrtScRegion) == 0 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP => clip::start(),
+        CAPTURE_HANDOFF => handoff::begin(hwnd, wp as u32, lp as u32),
+        CAPTURE_KEY => {
+            handoff::recorded(wp as u32, lp as u32);
+            settings::repaint();
+        }
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);

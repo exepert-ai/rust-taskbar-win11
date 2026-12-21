@@ -715,7 +715,10 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림")),
             toggle(t!("Число новых на часах", "Count on the clock", ja: "時計に件数を表示", pt: "Contagem no relógio", zh: "在时钟上显示数量", es: "Contador en el reloj", de: "Anzahl an der Uhr", fr: "Nombre sur l'horloge", tr: "Saatte sayı", tw: "在時鐘上顯示數量"), crate::opt(Opt::NoNoteBadge) == 0, || flip(Opt::NoNoteBadge)),
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）", es: "Aparecen junto al reloj (sin el Explorador)", de: "Erscheinen an der Uhr (ohne Explorer)", fr: "Afficher près de l’horloge (sans l’Explorateur)", tr: "Saatin yanında bildirim aç (Explorer olmadan)", tw: "在時鐘旁彈出（無檔案總管時）", ko: "Explorer 없이 시계 옆에 알림 표시"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
-        ],
+        ]
+        .into_iter()
+        .chain(capture_rows())
+        .collect(),
         5 => {
             let shapes = [(0u32, t!("Остров (парит)", "Island (floating)", ja: "アイランド (浮遊)", pt: "Ilha (flutuante)", zh: "岛（悬浮）").to_string()), (1, t!("Вырез (у края)", "Notch (on the edge)", ja: "ノッチ (端に接する)", pt: "Entalhe (na borda)", zh: "刘海（贴边）").to_string())];
             vec![
@@ -765,6 +768,39 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 })
             },
         ],
+    }
+}
+
+/// Other screenshot apps' keys: they reach those apps also while Start or this window has the keyboard (handoff.rs).
+fn capture_rows() -> Vec<Row> {
+    use crate::{capture_keys as ck, handoff};
+    let mut v = vec![head(t!("Клавиши других программ для скриншотов", "Keys of other screenshot apps"))];
+    let rs: Vec<String> = handoff::rustshot_keys().into_iter().map(ck::name).collect();
+    let also = if rs.is_empty() { String::new() } else { tf!(", из Rustshot: {}", ", from Rustshot: {}", rs.join(", ")) };
+    v.push(Row::new(tf!("Доходят до них и при открытом «Пуске» или этих настройках: PrtSc{also}", "Reach them also while Start or these settings are open: PrtSc{also}"), Kind::Head, |_| {}));
+    for c in handoff::own_keys() {
+        v.push(Row::new(ck::name(c), Kind::Danger, move |_| handoff::remove(c)).hint(t!("Убрать", "Remove")));
+    }
+    let recording = handoff::RECORDING.load(Relaxed);
+    let refused = handoff::REFUSED.lock().unwrap().clone();
+    let hint = if !refused.is_empty() {
+        tf!("{refused} печатает текст: нужна F1–F24, PrtSc, Pause, Scroll Lock или клавиша с Ctrl, Alt, Win", "{refused} types text: use F1–F24, PrtSc, Pause, Scroll Lock, or a key with Ctrl, Alt or Win")
+    } else {
+        t!("Например F7", "For example F7").to_string()
+    };
+    let label = if recording { t!("Нажмите клавишу… (Esc — отмена)", "Press the key now… (Esc cancels)") } else { t!("Добавить клавишу…", "Add a key…") };
+    v.push(Row::new(label, Kind::Action, |_| {
+        handoff::REFUSED.lock().unwrap().clear();
+        handoff::RECORDING.fetch_xor(true, Relaxed);
+    }).hint(hint).keys("screenshot capture rustshot snip prtsc hotkey f7"));
+    v
+}
+
+/// Draws the window again (a key was added from the keyboard hook).
+pub(crate) unsafe fn repaint() {
+    let w = WIN.get();
+    if !w.is_null() {
+        InvalidateRect(w, null(), 0);
     }
 }
 
@@ -1776,6 +1812,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_DESTROY => {
             WIN.set(null_mut());
+            crate::handoff::RECORDING.store(false, Relaxed); // nobody waits for a key any more
             EDIT.set(null_mut());
             QUERY.set(String::new());
             DeleteObject(EDIT_FONT.replace(null_mut()));
