@@ -204,7 +204,7 @@ fn title() -> &'static str {
 }
 
 /// (glyph, name, what it holds) of each section, in order.
-fn sections() -> [(&'static str, &'static str, &'static str); 8] {
+fn sections() -> [(&'static str, &'static str, &'static str); 9] {
     [
         ("\u{E790}", t!("Тема и цвета", "Theme and colors", ja: "テーマと色", pt: "Tema e cores", zh: "主题与颜色", es: "Tema y colores", de: "Design und Farben", fr: "Thème et couleurs", tr: "Tema ve renkler", tw: "佈景主題與色彩", ko: "테마 및 색상"), t!("Готовый вид панели и окон и ваши цвета поверх него", "A ready-made look for the bar and windows, and your colors on top", ja: "バーとウィンドウのできあいの外観と、その上に適用する色", pt: "Uma aparência pronta para a barra e as janelas, e suas cores por cima", zh: "任务栏和窗口的现成外观，以及在其上的自定义颜色", es: "Un aspecto listo para la barra y las ventanas, y tus colores encima", de: "Ein fertiges Aussehen für Leiste und Fenster, darüber Ihre Farben", fr: "Une apparence prête à l’emploi pour la barre et les fenêtres, personnalisée avec vos couleurs", tr: "Çubuk ve pencereler için hazır görünüm; üstüne kendi renklerini ekle", tw: "工作列與視窗的現成外觀，以及套用在其上的自訂色彩", ko: "작업 표시줄과 창의 기본 모양 및 사용자 지정 색상")),
         ("\u{E8F1}", t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观", es: "Aspectos guardados", de: "Gespeicherte Designs", fr: "Apparences enregistrées", tr: "Kayıtlı görünümler", tw: "已儲存的外觀", ko: "저장된 모양"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观", es: "Tus propias apariencias para cada momento", de: "Eigene Designs für jede Stimmung", fr: "Vos apparences, selon vos envies", tr: "Her ruh hâline bir görünüm", tw: "依心情儲存自己的外觀", ko: "원하는 모양을 저장하고 다시 사용")),
@@ -213,6 +213,7 @@ fn sections() -> [(&'static str, &'static str, &'static str); 8] {
         ("\u{E7F4}", t!("Окна и уведомления", "Windows and notifications", ja: "ウィンドウと通知", pt: "Janelas e notificações", zh: "窗口与通知", es: "Ventanas y notificaciones", de: "Fenster und Benachrichtigungen", fr: "Fenêtres et notifications", tr: "Pencereler ve bildirimler", tw: "視窗與通知", ko: "창 및 알림"), t!("Как ведут себя окна, мониторы и уведомления", "How windows, monitors and notifications behave", ja: "ウィンドウ、モニター、通知の動作", pt: "Como janelas, monitores e notificações se comportam", zh: "窗口、显示器和通知的行为", es: "Cómo se comportan las ventanas, los monitores y las notificaciones", de: "Wie sich Fenster, Monitore und Benachrichtigungen verhalten", fr: "Comportement des fenêtres, des écrans et des notifications", tr: "Pencereler, ekranlar ve bildirimler nasıl davransın?", tw: "視窗、顯示器與通知的運作方式", ko: "창, 모니터 및 알림 동작 설정")),
         ("\u{E7F8}", t!("Динамический остров", "Dynamic Island", ja: "ダイナミック アイランド", pt: "Ilha dinâmica", zh: "灵动岛"), t!("Капсула вверху экрана: часы, музыка, батарея", "A pill at the top of the screen: clock, music, battery", ja: "画面上部のピル: 時計、音楽、バッテリー", pt: "Uma cápsula no topo da tela: relógio, música, bateria", zh: "屏幕顶部的胶囊：时钟、音乐、电池")),
         ("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言", es: "Idioma", de: "Sprache", fr: "Langue", tr: "Dil", tw: "語言", ko: "언어"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言", es: "El idioma de todos los programas de WinRust", de: "Die Sprache aller WinRust-Programme", fr: "Langue de tous les programmes WinRust", tr: "Tüm WinRust programlarının dili", tw: "所有 WinRust 程式的語言", ko: "모든 WinRust 프로그램의 언어")),
+        ("\u{E77B}", t!("Профили", "Profiles"), t!("Все настройки WinRust в одном файле: сохранить, взять на другой ПК", "Every WinRust setting in one file: keep it, take it to another PC")),
         ("\u{E777}", t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留", es: "Tema, colores, barra. Los aspectos guardados se conservan", de: "Design, Farben, Leiste. Gespeicherte Designs bleiben erhalten", fr: "Thème, couleurs et barre. Les apparences enregistrées sont conservées", tr: "Tema, renkler ve çubuk sıfırlanır. Kayıtlı görünümler kalır", tw: "佈景主題、色彩、工作列。已儲存的外觀會保留", ko: "테마, 색상, 작업 표시줄을 초기화합니다. 저장한 모양은 유지됩니다.")),
     ]
 }
@@ -750,6 +751,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             }));
             v
         }
+        7 => profile_rows(),
         _ => vec![
             head(t!("По умолчанию", "Defaults", ja: "既定値", pt: "Padrões", zh: "默认值", es: "Valores predeterminados", de: "Standardwerte", fr: "Valeurs par défaut", tr: "Varsayılanlar", tw: "預設值", ko: "기본값")),
             Row {
@@ -766,6 +768,28 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             },
         ],
     }
+}
+
+/// Bar settings › Profiles: the saved ones (a click applies), saving these settings, and files for other PCs.
+fn profile_rows() -> Vec<Row> {
+    use winrust_common::profile::{Dirs, saved};
+    let list = saved(&Dirs::current());
+    let mut v = vec![head(t!("Ваши профили", "Your profiles"))];
+    for (name, path) in list.iter().cloned() {
+        v.push(Row { confirm: true, ..Row::new(name, Kind::Action, move |_| unsafe { crate::profiles::apply(WIN.get(), &path) }).hint(t!("Применить (панель перезапустится)", "Apply (the bar starts again)")) });
+    }
+    v.push(Row::new(t!("Сохранить эти настройки как…", "Save these settings as…"), Kind::Action, |_| unsafe { crate::profiles::save_as(WIN.get()) }).keys("profile template preset backup save"));
+    if !list.is_empty() {
+        v.push(head(t!("Удалить профиль", "Delete a profile")));
+        for (name, path) in list {
+            v.push(Row::new(name, Kind::Danger, move |_| crate::profiles::delete(&path)));
+        }
+    }
+    v.push(head(t!("Другой ПК", "Another PC")));
+    v.push(Row::new(t!("Экспорт в файл…", "Export to a file…"), Kind::Action, |_| unsafe { crate::profiles::export_file(WIN.get()) }).keys("profile share transfer copy usb"));
+    v.push(Row::new(t!("Импорт из файла…", "Import from a file…"), Kind::Action, |_| unsafe { crate::profiles::import_file(WIN.get()) }).keys("profile share transfer load restore"));
+    v.push(Row::new(t!("Профиль хранит панель, «Пуск» с группами, закреплённые программы, вид, язык, поиск, файловый менеджер, диспетчер задач и моды. Положите его рядом с установщиком, и новый ПК будет настроен так же.", "A profile keeps the bar, Start and its groups, pinned apps, looks, language, search, the file manager, Task Manager and mods. Put one next to the installer and a new PC is set up the same way."), Kind::Head, |_| {}));
+    v
 }
 
 /// What is typed into the search, trimmed; empty when nothing is.

@@ -45,6 +45,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `popups.rs` | the small flyout popup and the hover tooltips. |
 | `power.rs` | the power button, its menus and the keys in front of the pins. |
 | `preview_material.rs` | Per-pixel background for the two window preview popups. A normal DWM window, rather than a layered window, kee |
+| `profiles.rs` | Bar settings › Profiles: save, apply, export and import settings profiles (`winrust_common::profile`), then start again |
 | `quick.rs` | the quick settings states and switches |
 | `rem.rs` | Reminders of the calendar flyout: added for a day with "HH:MM text", kept in `%APPDATA%\topbar-reminders.txt` |
 | `run.rs` | the keyboard hook and the Win-key shortcuts |

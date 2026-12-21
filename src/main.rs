@@ -11,6 +11,7 @@ use winrust_common as i18n;
 mod cli;
 mod install;
 mod selection;
+mod settings_profile; // a settings profile applied while installing (--profile, or one next to the installer)
 mod task;
 mod ui;
 mod update;
