@@ -247,7 +247,8 @@ struct Cds {
 }
 static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launches per shortcut name, lower-case
 
-/// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
+/// The bar's small settings: a number in a file of its own, no file = `options::default_of` (0 for most). Read once, the paint
+/// code asks for them all the time.
 #[derive(Clone, Copy)]
 pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent, StartNoFiles, StartNoContent, NoNoteBadge }
 pub(crate) const OPTS: [(Opt, &str); 59] = [
