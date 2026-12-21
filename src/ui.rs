@@ -142,6 +142,7 @@ const ID_CUSTOM: usize = 12;
 const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 const ID_SAFE: usize = 14;
 const ID_UPD_MODE: usize = 15; // custom page: switch between install / remove and "update selected" (#539)
+const ID_PROFILE: usize = 16; // first page: apply the settings profile found next to the installer
 const MODE_CARDS: [usize; 3] = [ID_EXPRESS, ID_CUSTOM, ID_SAFE];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -235,6 +236,11 @@ pub(crate) fn rollback_box(_w: f32) -> Box4 {
 }
 
 /// "Try for 15 minutes": where "Remove WinRust" is once something is installed, a bit wider.
+/// The first page's line about a settings profile next to the installer (in the note's place).
+fn profile_box() -> Box4 {
+    [X0 - 4.0, NOTE_Y, X1, NOTE_Y + 24.0]
+}
+
 fn try_box() -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 330.0, BTN_Y + BTN_H]
 }
@@ -528,7 +534,16 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(head, [b[0] + 46.0, b[1] + 14.0, b[2] - 16.0, b[1] + 38.0], 15.0, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 ui.text(text, [b[0] + 46.0, b[1] + 40.0, b[2] - 16.0, b[3] - 8.0], 12.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
             }
-            note(&ui, "");
+            match crate::settings_profile::found() {
+                // a profile next to the installer: its tick, unless a message needs the place
+                Some(p) if MSG.lock().unwrap().0.is_empty() => {
+                    let b = profile_box();
+                    check(&ui, [b[0] + 4.0, b[1] + 4.0, b[0] + 20.0, b[1] + 20.0], crate::settings_profile::USE.load(Relaxed), false);
+                    let text = tf!("Применить профиль настроек «{}» (лежит рядом с установщиком)", "Apply the settings profile “{}” (next to the installer)", crate::settings_profile::name(p));
+                    ui.text(&text, [b[0] + 30.0, b[1], b[2], b[3]], 12.5, 400, if hot(ID_PROFILE) { TEXT } else { DIM }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                }
+                _ => note(&ui, ""),
+            }
             if n_inst == 0 {
                 ui.text(t!("Попробовать 15 минут без установки", "Try for 15 minutes without installing", ja: "インストールせずに 15 分間試す", pt: "Testar por 15 minutos sem instalar", zh: "免安装试用 15 分钟", es: "Probar 15 minutos sin instalar", de: "15 Minuten ohne Installation testen", fr: "Essayer pendant 15 minutes sans installer", tr: "Yüklemeden 15 dakika dene", tw: "免安裝試用 15 分鐘", ko: "설치 없이 15분 동안 사용해 보기"), try_box(), 13.0, 600, if hot(ID_TRY) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             }
@@ -812,6 +827,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
                     return Some(id);
                 }
             }
+            if crate::settings_profile::found().is_some() && MSG.lock().unwrap().0.is_empty() && inside(profile_box()) {
+                return Some(ID_PROFILE);
+            }
             if n_inst && inside(rollback_box(w)) {
                 return Some(ID_ROLLBACK);
             }
@@ -900,6 +918,14 @@ pub(crate) fn apply(h: isize) -> Result<String, String> {
 fn apply_steps(h: isize, steps: Vec<(usize, bool)>, update: bool) -> Result<String, String> {
     *STEPS.lock().unwrap() = steps.clone();
     let (mut added, mut removed, mut failed, mut warned) = (Vec::new(), Vec::new(), Vec::new(), false);
+    // the settings profile first: the bar reads its settings as it starts
+    let mut profile_note = None;
+    if let Some(p) = crate::settings_profile::found().filter(|_| crate::settings_profile::USE.load(Relaxed) && steps.iter().any(|s| s.1)) {
+        match crate::settings_profile::apply(p, false) {
+            Ok(m) => profile_note = Some(m),
+            Err(e) => failed.push(e),
+        }
+    }
     for (i, install) in steps {
         JOB.store(i, Relaxed);
         unsafe { InvalidateRect(h as HWND, null(), 0) };
@@ -925,7 +951,10 @@ fn apply_steps(h: isize, steps: Vec<(usize, bool)>, update: bool) -> Result<Stri
     if !removed.is_empty() {
         done.push(format!("{} {}", t!("Удалено:", "Removed:", ja: "削除:", pt: "Removidos:", zh: "已移除：", es: "Quitado:", de: "Entfernt:", fr: "Supprimé :", tr: "Kaldırıldı:", tw: "已移除："), removed.join(", ")));
     }
-    let done = done.join(". ");
+    let mut done = done.join(". ");
+    if let Some(m) = profile_note {
+        done = if done.is_empty() { m.trim_end_matches('.').to_string() } else { format!("{done}. {}", m.trim_end_matches('.')) };
+    }
     if !failed.is_empty() {
         return Err(format!("{}.{}", failed.join("; "), if done.is_empty() { String::new() } else { format!(" {done}.") }));
     }
@@ -1024,6 +1053,10 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             }
             let h = hwnd as isize;
             start(hwnd, STARTING, move || apply(h));
+        }
+        (0, ID_PROFILE) => {
+            crate::settings_profile::USE.fetch_xor(true, Relaxed);
+            repaint();
         }
         (0, ID_TRY) => {
             // its own process: the trial outlives this window and always puts the taskbar back

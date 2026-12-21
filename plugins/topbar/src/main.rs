@@ -41,6 +41,7 @@ mod handoff; // those keys while Start or Bar settings has the keyboard
 mod shot;
 mod lang;
 mod settings;
+mod profiles; // settings profiles: save, apply, take to another PC (Bar settings › Profiles)
 mod color; // colours of Start's group cards: RGB/HSV/HSL, contrast, palettes (pure)
 mod color_picker; // the colour picker window
 mod fonts; // Start's fonts: headings, app names, text (the file's format is pure)
@@ -1110,6 +1111,7 @@ fn main() {
             }
             return;
         }
+        profiles::wait_for_previous(); // started again after a profile was applied: the bar before must be gone first
         // Atomic single-instance guard (FindWindow alone raced when two launchers started us at once); the handle lives until exit.
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {
