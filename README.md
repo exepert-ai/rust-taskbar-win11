@@ -162,6 +162,7 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 - **Search** every setting as you type, from a box at the top of the sidebar: it knows other words for things and forgives typos.
 - **Resize the sidebar** by dragging its edge, and open the window full screen.
 - The Mod store banner at the top of Start is hidden unless you turn it on.
+- **Defaults for a new install** (and for Reset): app buttons on the left like Windows 10, the Start button on its own in the corner, the touch keyboard button on, and the wide running-app mark. Each one can be changed in Bar settings.
 
 ![Bar settings searched for "start": 36 settings match, from the Start button to tile columns, width, height and group cards](docs/screenshots/settings-search.webp)
 
