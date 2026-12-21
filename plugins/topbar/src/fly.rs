@@ -181,8 +181,9 @@ struct IconQueue {
 static ICON_WORK: OnceLock<(Mutex<IconQueue>, Condvar)> = OnceLock::new();
 static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
 
-/// Start's height below its app list: the gap and the power buttons.
-const START_FOOT: i32 = 112;
+/// Start's height below its app list: a 12 px gap, then the footer line with the power buttons (h - 52 .. h - 12,
+/// `footer_hint` and the Power rects). It was 112, which left an empty band of 60 px over the footer.
+const START_FOOT: i32 = 64;
 const GRID_H: i32 = 82;
 
 /// Tiles per row in Start's grids: the bar's "Tile columns" choice, 6 unless 4..=12 is picked.
@@ -2114,11 +2115,11 @@ mod tests {
 
     #[test]
     fn start_keeps_its_rows_on_a_short_screen() {
-        use super::{rows_in, ROWS};
+        use super::{rows_in, ROWS, START_FOOT};
         assert_eq!(rows_in(640, 128), ROWS); // the usual panel: ten rows under the store banner
         assert_eq!(rows_in(640, 66), ROWS, "no banner: still ten, the panel keeps its size");
-        assert_eq!(rows_in(480, 128), 6); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
-        assert_eq!(rows_in(128 + 112 + 3 * 40, 128), 3);
+        assert_eq!(rows_in(480, 128), 7); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
+        assert_eq!(rows_in(128 + START_FOOT + 3 * 40, 128), 3);
         assert_eq!(rows_in(100, 128), 0, "nonsense in, nothing out");
     }
 
