@@ -201,6 +201,7 @@ thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
     static FH: Cell<HWND> = const { Cell::new(null_mut()) };
     static DEACT: Cell<(Option<Kind>, u64)> = const { Cell::new((None, 0)) }; // panel closed by losing focus, and when
+    static HOLD: Cell<Option<(crate::capture_keys::Hold, u64, HWND)>> = const { Cell::new(None) }; // kept open for a screenshot: how far, since when, the desktop
     static CAL: Cell<(i32, i32)> = const { Cell::new((2026, 1)) };
     static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
     static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
@@ -404,6 +405,52 @@ pub fn has_text_input() -> bool {
 
 pub fn any_open() -> bool {
     FLY.get().is_some()
+}
+
+/// The timer of a flyout kept open for a screenshot (`hold_tick`).
+const HOLD_TIMER: usize = 9;
+
+/// Another app's screenshot key went to the desktop `shell` (handoff.rs): the open flyout stays on screen without the
+/// focus, so the shot has it, and closes once the capture is over (capture_keys::hold_step).
+pub(crate) unsafe fn hold_for_capture(shell: HWND) {
+    let h = FH.get();
+    if h.is_null() || FLY.get().is_none() {
+        return;
+    }
+    HOLD.set(Some((crate::capture_keys::Hold::Waiting, now_ms(), shell)));
+    SetTimer(h, HOLD_TIMER, 100, None);
+}
+
+fn holding() -> bool {
+    HOLD.get().is_some()
+}
+
+unsafe fn hold_tick(hw: HWND) {
+    use crate::capture_keys::{Step, hold_step};
+    let Some((h, since, shell)) = HOLD.get() else {
+        KillTimer(hw, HOLD_TIMER);
+        return;
+    };
+    let fg = GetForegroundWindow();
+    let mut pid = 0;
+    GetWindowThreadProcessId(fg, &mut pid);
+    let own = !fg.is_null() && fg != hw && pid == std::process::id();
+    let (mut pt, mut r): (POINT, RECT) = (zeroed(), zeroed());
+    GetCursorPos(&mut pt);
+    GetWindowRect(hw, &mut r);
+    let click = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && PtInRect(&r, pt) == 0;
+    match hold_step(h, fg as usize, shell as usize, hw as usize, own, click, now_ms().saturating_sub(since)) {
+        Step::Keep(h) => HOLD.set(Some((h, since, shell))),
+        Step::Release => {
+            HOLD.set(None);
+            KillTimer(hw, HOLD_TIMER);
+        }
+        Step::Close => {
+            HOLD.set(None);
+            KillTimer(hw, HOLD_TIMER);
+            close();
+        }
+    }
 }
 
 pub(super) unsafe fn invalidate() {
@@ -795,6 +842,9 @@ pub fn close() {
     PIN_DRAG.set(None);
     clear_tile_glide();
     let h = FH.replace(null_mut());
+    if HOLD.take().is_some() && !h.is_null() {
+        unsafe { KillTimer(h, HOLD_TIMER) };
+    }
     match FLY.replace(None) {
         Some(Kind::Start) => start_changed(),
         Some(Kind::Cal) => crate::notif::viewing(false),
@@ -1503,6 +1553,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_APPS => {
             InvalidateRect(hw, null(), 0);
         }
+        // a screenshot key went to the desktop (handoff.rs): the flyout stays for the shot, and is itself again once clicked
+        WM_ACTIVATE if wp & 0xffff == 0 && holding() => {}
+        WM_ACTIVATE if holding() => {
+            HOLD.set(None);
+            KillTimer(hw, HOLD_TIMER);
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
+        WM_TIMER if wp == HOLD_TIMER => hold_tick(hw),
         // the colour picker opened from Start takes the focus: Start stays open beside it
         WM_ACTIVATE if wp & 0xffff == 0 && crate::color_picker::owns(lp as HWND) => {}
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {

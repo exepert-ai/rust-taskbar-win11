@@ -165,6 +165,11 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 
 ![Bar settings searched for "start": 36 settings match, from the Start button to tile columns, width, height and group cards](docs/screenshots/settings-search.webp)
 
+### Screenshots with Start open
+
+- **PrtSc and your screenshot app's keys work while Start or Bar settings is open**, and the shot shows Start. The bar runs as administrator, and Windows hides keys pressed in an administrator window from other apps' hotkeys; the bar now hands those keys to the desktop and keeps Start on screen until the capture is done.
+- **Rustshot's hotkeys are found by themselves** (from `%APPDATA%\rustshot\config.toml`). Add any other app's key in Bar settings › Windows and notifications › **Add a key…**, then press it (F7, Ctrl+Shift+X…). They are kept in `%APPDATA%\topbar-capture-keys.txt`, one a line.
+
 ### Power, other monitors and Windows Settings
 
 - **Sleep** and **Hibernate** next to Restart and Shut down, and Hibernate in Start's footer.

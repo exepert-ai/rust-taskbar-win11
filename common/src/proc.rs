@@ -174,6 +174,26 @@ pub fn elevated() -> bool {
     }
 }
 
+/// Whether the process `pid` runs elevated; None when it cannot be asked (gone, or protected).
+pub fn pid_elevated(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION}};
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return None;
+        }
+        let (mut t, mut e, mut n) = (null_mut(), TOKEN_ELEVATION { TokenIsElevated: 0 }, 0u32);
+        let opened = OpenProcessToken(p, TOKEN_QUERY, &mut t) != 0;
+        CloseHandle(p);
+        if !opened {
+            return None;
+        }
+        let ok = GetTokenInformation(t, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut n);
+        CloseHandle(t);
+        (ok != 0).then_some(e.TokenIsElevated != 0)
+    }
+}
+
 /// Starts Explorer as the shell with the user's normal token. Started straight from an unelevated process: under the
 /// `runas /trustlevel` token it is a shell that never shows a Store app (Settings stays a blue splash, its window cloaked).
 /// That token is only for an elevated caller, which must not hand Explorer its admin rights.

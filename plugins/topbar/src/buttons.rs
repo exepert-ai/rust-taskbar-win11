@@ -238,6 +238,7 @@ pub(super) fn refresh_windows() {
 pub(super) fn refresh_status() {
     let n = TICK.get();
     TICK.set(n + 1);
+    crate::handoff::refresh(); // other screenshot apps' keys: read again when their files change
     rem::check(); // a reminder that fell due pops up
     unsafe {
         let mut p: SYSTEM_POWER_STATUS = zeroed();
