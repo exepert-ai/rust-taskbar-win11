@@ -102,7 +102,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
-            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 {
+            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && k.dwExtraInfo != crate::handoff::MARK {
                 if down0 {
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0);
                 }
@@ -133,6 +133,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         if k.flags & LLKHF_INJECTED == 0 {
             if !down0 && WIN_HELD.load(Relaxed) == k.vkCode {
                 WIN_HELD.store(0, Relaxed); // also when Win was let go first
+            }
+            // another app's screenshot key while Start or Bar settings has the keyboard: handed to the desktop (handoff.rs)
+            if crate::handoff::on_key(k.vkCode, down0) {
+                return 1;
             }
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here

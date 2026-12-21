@@ -173,6 +173,11 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 - Use counts, histories, reminders, window places and the monitor layout stay on each PC. Every import first keeps the settings it replaces in `%APPDATA%\WinRust\profile-backups` (the last five).
 - Mods run programs, so a profile's mods are added only when you agree (in Bar settings) or pass `--with-mods`.
 
+### Screenshots with Start open
+
+- **PrtSc and your screenshot app's keys work while Start or Bar settings is open**, and the shot shows Start. The bar runs as administrator, and Windows hides keys pressed in an administrator window from other apps' hotkeys; the bar now hands those keys to the desktop and keeps Start on screen until the capture is done.
+- **Rustshot's hotkeys are found by themselves** (from `%APPDATA%\rustshot\config.toml`). Add any other app's key in Bar settings › Windows and notifications › **Add a key…**, then press it (F7, Ctrl+Shift+X…). They are kept in `%APPDATA%\topbar-capture-keys.txt`, one a line.
+
 ### Power, other monitors and Windows Settings
 
 - **Sleep** and **Hibernate** next to Restart and Shut down, and Hibernate in Start's footer.
