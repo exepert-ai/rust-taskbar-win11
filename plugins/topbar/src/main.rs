@@ -30,6 +30,7 @@ mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
 mod file_manager;
 mod quick;
+mod player; // the music card's rules: times, seeking, player names, the cover's corners and tint (pure, tested)
 mod tray;
 mod tray_icon; // the NIF_ICON rule, testable without Windows
 mod link; // the network icon's state: which connection is in use (pure, tested on the host)

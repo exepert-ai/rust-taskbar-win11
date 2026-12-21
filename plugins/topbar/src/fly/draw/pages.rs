@@ -115,43 +115,7 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         });
         SelectObject(dc, f_glyph);
         text(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
-        // the player: what plays now, previous / play-pause / next
-        let mc = media_card(w);
-        panel(dc, mc, card, edge(card), sc(24));
-        let m = crate::quick::MEDIA.lock().unwrap().clone();
-        let tr = RECT { left: mc.left + sc(16), top: mc.top + sc(9), right: mc.right - sc(16 + 40 * 3 + 4), bottom: mc.top + sc(29) };
-        SelectObject(dc, f_semi);
-        match &m {
-            Some(m) => {
-                text(dc, if m.title.is_empty() { t!("Без названия", "Untitled", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", de: "Ohne Titel", fr: "Sans titre", tr: "Başlıksız", tw: "未命名") } else { m.title.as_str() }, tr, pal().text, DT_LEFT | DT_END_ELLIPSIS);
-                SelectObject(dc, f_small);
-                text(dc, &m.artist, RECT { top: tr.bottom, bottom: tr.bottom + sc(18), ..tr }, pal().dim, DT_LEFT | DT_END_ELLIPSIS);
-            }
-            None => text(dc, t!("Ничего не воспроизводится", "Nothing playing", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", de: "Keine Wiedergabe", fr: "Aucune lecture en cours", tr: "Bir şey çalmıyor", tw: "目前沒有播放任何內容"), RECT { bottom: mc.bottom - sc(9), ..tr }, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE),
-        }
-        SelectObject(dc, f_glyph);
-        let playing = m.as_ref().is_some_and(|m| m.playing);
-        // with a track playing, the play / pause button is the one lit control of the card
-        if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::Media(1)) {
-            if playing {
-                let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
-                let d = sc(15);
-                fill(dc, RECT { left: cx - d, top: cy - d, right: cx + d, bottom: cy + d }, pal().accent, 2 * d);
-            }
-        }
-        for (rc, a) in rs.iter().filter(|(_, a)| matches!(a, Act::Media(_))) {
-            let Act::Media(j) = *a else { continue };
-            if m.is_some() && !(playing && j == 1) {
-                g(*a, *rc, card, mix(card, pal().text, 0.08), sc(36));
-            }
-            let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if playing => "\u{E769}", _ => "\u{E768}" };
-            let ink = match (m.is_some(), playing && j == 1) {
-                (false, _) => pal().dim,
-                (true, true) => on_accent(),
-                (true, false) => pal().text,
-            };
-            text(dc, glyph, *rc, ink, DT_CENTER);
-        }
+        paint_media(dc, w, over, f_semi, f_small, f_glyph, f_gs, f_tiny);
         // footer: the battery in a pill, the settings gear in a circle
         let (pct, ac) = BAT.get();
         if pct >= 0 {
@@ -168,6 +132,105 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+}
+
+/// The music card: the song's cover (a note without one), the player's name with arrows to the other players, the
+/// title, the artist and album, the progress bar between the elapsed time and the length, and previous / play-pause /
+/// next. The card takes a tint from the cover.
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_media(dc: HDC, w: i32, over: Option<Act>, f_semi: HFONT, f_small: HFONT, f_glyph: HFONT, f_gs: HFONT, f_tiny: HFONT) {
+    let mp = media_parts(w);
+    let m = crate::quick::MEDIA.lock().unwrap().clone();
+    let key = m.as_ref().map(|m| m.art_key.clone()).unwrap_or_default();
+    art::showing(FH.get(), mp.art.right - mp.art.left);
+    let card = card();
+    let base = art::tint(&key).filter(|_| m.is_some()).map_or(card, |t| crate::player::card_tint(card, t, style().light()));
+    panel(dc, mp.card, base, edge(base), sc(24));
+    let hot = |a: Act| over == Some(a);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    // the cover, or a note on a soft square of the same size
+    if !(m.is_some() && art::draw(dc, mp.art.left, mp.art.top, &key)) {
+        fill(dc, mp.art, mix(base, pal().text, 0.08), sc(20));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{EC4F}", mp.art, pal().dim, DT_CENTER);
+    }
+    match &m {
+        Some(m) => {
+            let others = m.players.len() > 1;
+            // the player, and which of how many when there are more
+            SelectObject(dc, f_tiny);
+            let name = crate::player::player_name(&m.app_id);
+            let label = if others { format!("{name} · {}/{}", m.index + 1, m.players.len()) } else { name };
+            let name_rc = if others { RECT { right: mp.arrows[0].left - sc(4), ..mp.name } } else { mp.name };
+            text(dc, &label, name_rc, pal().dim, DT_LEFT | DT_END_ELLIPSIS);
+            if others {
+                SelectObject(dc, f_gs);
+                for (i, a) in [Act::Media(8), Act::Media(9)].into_iter().enumerate() {
+                    g(a, mp.arrows[i], base, mix(base, pal().text, 0.12), sc(24));
+                    text(dc, if i == 0 { "\u{E76B}" } else { "\u{E76C}" }, mp.arrows[i], pal().text, DT_CENTER);
+                }
+            }
+            // the title lights up where a click brings the player to the front
+            SelectObject(dc, f_semi);
+            let title = if m.title.is_empty() { t!("Без названия", "Untitled", ja: "タイトルなし", pt: "Sem título", zh: "无标题", es: "Sin título", de: "Ohne Titel", fr: "Sans titre", tr: "Başlıksız", tw: "未命名") } else { m.title.as_str() };
+            text(dc, title, mp.title, if hot(Act::Media(7)) { pal().accent } else { pal().text }, DT_LEFT | DT_END_ELLIPSIS);
+            SelectObject(dc, f_small);
+            let sub = match (m.artist.is_empty(), m.album.is_empty()) {
+                (false, false) => format!("{} · {}", m.artist, m.album),
+                (false, true) => m.artist.clone(),
+                (true, false) => m.album.clone(),
+                (true, true) => String::new(),
+            };
+            text(dc, &sub, mp.sub, pal().dim, DT_LEFT | DT_END_ELLIPSIS);
+            // the progress bar: where the song is (or where the held bar points), the elapsed time and the length
+            if m.can_seek {
+                let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
+                let held = SEEK_AT.get();
+                let at = held.unwrap_or_else(|| crate::player::position_now(m.pos, m.end, m.updated_ms, now, m.playing));
+                let frac = (at / m.end).clamp(0.0, 1.0);
+                let (l, rr, cy, th) = (mp.track.left, mp.track.right, (mp.track.top + mp.track.bottom) / 2, sc(4).max(2));
+                let line = |left: i32, right: i32| RECT { left, top: cy - th / 2, right, bottom: cy - th / 2 + th };
+                fill(dc, line(l, rr), mix(base, pal().text, 0.16), th);
+                let x = l + ((rr - l) as f64 * frac).round() as i32;
+                if x > l {
+                    fill(dc, line(l, x), pal().accent, th);
+                }
+                if hot(Act::Media(6)) || held.is_some() {
+                    let d = sc(12);
+                    fill(dc, RECT { left: x - d / 2, top: cy - d / 2, right: x - d / 2 + d, bottom: cy - d / 2 + d }, pal().accent, d);
+                }
+                SelectObject(dc, f_tiny);
+                text(dc, &crate::player::fmt_time(at), mp.elapsed, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                text(dc, &crate::player::fmt_time(m.end), mp.total, pal().dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            }
+        }
+        None => {
+            SelectObject(dc, f_semi);
+            text(dc, t!("Ничего не воспроизводится", "Nothing playing", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", de: "Keine Wiedergabe", fr: "Aucune lecture en cours", tr: "Bir şey çalmıyor", tw: "目前沒有播放任何內容"), mp.title, pal().dim, DT_LEFT | DT_END_ELLIPSIS);
+        }
+    }
+    // previous / play-pause / next: play-pause sits on a disc, lit in the accent while a song plays
+    SelectObject(dc, f_glyph);
+    let playing = m.as_ref().is_some_and(|m| m.playing);
+    let pb = mp.buttons[1];
+    fill(dc, pb, if playing { pal().accent } else { mix(base, pal().text, 0.1) }, pb.right - pb.left);
+    for (j, rc) in mp.buttons.iter().enumerate() {
+        let a = Act::Media(j as u8);
+        if m.is_some() {
+            if j == 1 {
+                g(a, *rc, if playing { pal().accent } else { mix(base, pal().text, 0.1) }, if playing { mix(pal().accent, pal().text, 0.15) } else { mix(base, pal().text, 0.18) }, rc.right - rc.left);
+            } else {
+                g(a, *rc, base, mix(base, pal().text, 0.08), rc.right - rc.left);
+            }
+        }
+        let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if playing => "\u{E769}", _ => "\u{E768}" };
+        let ink = match (m.is_some(), playing && j == 1) {
+            (false, _) => pal().dim,
+            (true, true) => on_accent(),
+            (true, false) => pal().text,
+        };
+        text(dc, glyph, *rc, ink, DT_CENTER);
+    }
 }
 
 pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT, f_label: HFONT) {

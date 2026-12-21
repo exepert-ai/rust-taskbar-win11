@@ -179,6 +179,15 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 - **PrtSc and your screenshot app's keys work while Start or Bar settings is open**, and the shot shows Start. The bar runs as administrator, and Windows hides keys pressed in an administrator window from other apps' hotkeys; the bar now hands those keys to the desktop and keeps Start on screen until the capture is done.
 - **Rustshot's hotkeys are found by themselves** (from `%APPDATA%\rustshot\config.toml`). Add any other app's key in Bar settings › Windows and notifications › **Add a key…**, then press it (F7, Ctrl+Shift+X…). They are kept in `%APPDATA%\topbar-capture-keys.txt`, one a line.
 
+### Music card
+
+The volume panel's player shows what plays in any app that reports to Windows' media controls (Spotify, Sonora, a browser):
+
+- **The cover** of the song, and the card takes a soft tint from it.
+- **A progress bar** with the elapsed time and the song's length: click or drag it to jump in the song (when the player allows it).
+- **The player's name**: click the cover or the title to bring that player to the front.
+- **More than one player** (Sonora and Spotify both open): arrows beside the name switch which one the card, and the Dynamic Island, control.
+
 ### Power, other monitors and Windows Settings
 
 - **Sleep** and **Hibernate** next to Restart and Shut down, and Hibernate in Start's footer.
