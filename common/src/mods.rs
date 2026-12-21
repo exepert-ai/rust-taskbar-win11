@@ -70,7 +70,8 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
     Some((mods, vk?))
 }
 
-fn key(k: &str) -> Option<u32> {
+/// The virtual key of a key name in a combo, lower-case ("t", "f7", "space", "prtsc").
+pub fn key(k: &str) -> Option<u32> {
     let b = k.as_bytes();
     if b.len() == 1 && b[0].is_ascii_alphanumeric() {
         return Some(b[0].to_ascii_uppercase() as u32);
@@ -91,6 +92,9 @@ fn key(k: &str) -> Option<u32> {
         "right" => 0x27,
         "delete" | "del" => 0x2E,
         "insert" | "ins" => 0x2D,
+        "prtsc" | "printscreen" | "print" | "prtscr" => 0x2C,
+        "pause" => 0x13,
+        "scrolllock" | "scroll" => 0x91,
         _ => return None,
     })
 }
@@ -207,5 +211,8 @@ mod tests {
         assert_eq!(combo("win+space"), Some((8, 0x20)));
         assert_eq!(combo("Win+A+B"), None);
         assert_eq!(combo("Q"), None);
+        assert_eq!(combo("Ctrl+PrtSc"), Some((2, 0x2C)));
+        assert_eq!(key("printscreen"), Some(0x2C));
+        assert_eq!(key("f24"), Some(0x87));
     }
 }

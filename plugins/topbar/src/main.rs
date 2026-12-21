@@ -37,9 +37,12 @@ mod link; // the network icon's state: which connection is in use (pure, tested 
 mod status;
 mod run;
 mod snip; // which capture hotkey the bar owns (pure: host-tested)
+mod capture_keys; // other screenshot apps' keys and how long a flyout waits for their shot (pure: host-tested)
+mod handoff; // those keys while Start or Bar settings has the keyboard
 mod shot;
 mod lang;
 mod settings;
+mod profiles; // settings profiles: save, apply, take to another PC (Bar settings › Profiles)
 mod color; // colours of Start's group cards: RGB/HSV/HSL, contrast, palettes (pure)
 mod color_picker; // the colour picker window
 mod fonts; // Start's fonts: headings, app names, text (the file's format is pure)
@@ -204,6 +207,8 @@ const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (w
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
 const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
+const CAPTURE_HANDOFF: u32 = WM_APP + 24; // posted by the keyboard hook: another app's screenshot key while ours has the keyboard (wp vk, lp modifiers)
+const CAPTURE_KEY: u32 = WM_APP + 25; // posted by the keyboard hook: the key pressed while Bar settings waits for one (wp vk, lp modifiers)
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 
 /// Windows' own Win+Space switcher lives in Explorer (#400: seen as the shell with no taskbar but ours).
@@ -248,7 +253,8 @@ struct Cds {
 }
 static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launches per shortcut name, lower-case
 
-/// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
+/// The bar's small settings: a number in a file of its own, no file = `options::default_of` (0 for most). Read once, the paint
+/// code asks for them all the time.
 #[derive(Clone, Copy)]
 pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, StartStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, NoPillSleep, NoPillHibernate, SideBarSame, StartCols, StartWidth, StartHeight, StartGroupStyle, StartAllPage, StartGroupTiles, StartGroupCards, StartSpacing, StartHeadSize, StartHeadAccent, StartNoLabels, StartIconSize, StartNoAnim, SettingsSide, StartCardColor, StartCardPalette, StartCardTint, StartCardParts, StartRgb, StartRgbSpeed, StartHeadAbove, StartNoRecent, StartNoFiles, StartNoContent, NoNoteBadge }
 pub(crate) const OPTS: [(Opt, &str); 59] = [
@@ -849,6 +855,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         SNIP if wp == 1 && opt(Opt::PrtScRegion) == 0 => screenshot_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP => clip::start(),
+        CAPTURE_HANDOFF => handoff::begin(hwnd, wp as u32, lp as u32),
+        CAPTURE_KEY => {
+            handoff::recorded(wp as u32, lp as u32);
+            settings::repaint();
+        }
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);
@@ -1101,6 +1112,7 @@ fn main() {
             }
             return;
         }
+        profiles::wait_for_previous(); // started again after a profile was applied: the bar before must be gone first
         // Atomic single-instance guard (FindWindow alone raced when two launchers started us at once); the handle lives until exit.
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\topbar-single").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wide("topbar").as_ptr(), null()).is_null() {

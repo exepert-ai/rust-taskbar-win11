@@ -10,6 +10,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `app_icon.rs` | The app-icon size rule, kept free of Windows calls so it can be tested on any host. |
 | `appmenu.rs` | the right click menu of a button and moving the bar between monitors. |
 | `apps.rs` | programs, shortcuts, package ids and their icons. |
+| `capture_keys.rs` | other screenshot apps' keys (Rustshot's config, the user's list) and how long a flyout waits for their shot (pure, tested) |
 | `buttons.rs` | the window list, the buttons, their order, layout and hit testing. |
 | `clip.rs` | Win+Shift+S: the region clipper. The desktop is copied once, shown dimmed on a full-screen window, and the rec |
 | `clock.rs` | clock texts, their settings, and the Discord badge. |
@@ -31,6 +32,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `fullscreen.rs` | getting out of the way of full screen windows. |
 | `geometry.rs` | where the bar and its parts go: sides, floating mode, DPI scaling and widths. |
 | `grouping.rs` | Which taskbar buttons windows share. One button per app, but a generic host process (Store apps in Application |
+| `handoff.rs` | those keys while Start or Bar settings has the keyboard: the desktop gets the focus and the key, the flyout stays for the shot |
 | `hist.rs` | Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts copied; Win+V lists t |
 | `icon_contrast.rs` | readable variants of tray and app icons |
 | `island.rs` | the Dynamic Island, a pill (or a notch hanging from the top edge) in the middle of the top of the primary scre |
@@ -47,6 +49,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `popups.rs` | the small flyout popup and the hover tooltips. |
 | `power.rs` | the power button, its menus and the keys in front of the pins. |
 | `preview_material.rs` | Per-pixel background for the two window preview popups. A normal DWM window, rather than a layered window, kee |
+| `profiles.rs` | Bar settings › Profiles: save, apply, export and import settings profiles (`winrust_common::profile`), then start again |
 | `quick.rs` | the quick settings states and switches |
 | `rem.rs` | Reminders of the calendar flyout: added for a day with "HH:MM text", kept in `%APPDATA%\topbar-reminders.txt` |
 | `run.rs` | the keyboard hook and the Win-key shortcuts |

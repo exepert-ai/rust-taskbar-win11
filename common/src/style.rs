@@ -193,11 +193,21 @@ fn left_file() -> Option<PathBuf> {
 static LEFT: AtomicU8 = AtomicU8::new(0);
 static LEFT_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Start and the pinned apps sit at the bar's left end, like Windows 10. The file says 1 or 0; without it the bar looks like the
-/// Windows it runs on: left on 10, centered on 11. Re-read once a second.
+/// The bar's own choices until the user makes one (a new install, Reset): the app buttons at the left end, like Windows 10,
+/// and Start on its own in the corner.
+pub const ALIGN_LEFT_DEFAULT: bool = true;
+pub const START_LEFT_DEFAULT: bool = true;
+
+/// A 0/1 switch file's text: "1" is on, anything else off, no file at all the `default`.
+fn switch(text: Option<String>, default: bool) -> bool {
+    text.map_or(default, |s| s.trim() == "1")
+}
+
+/// Start and the pinned apps sit at the bar's left end, like Windows 10. The file says 1 or 0; without it
+/// `ALIGN_LEFT_DEFAULT`. Re-read once a second.
 pub fn align_left() -> bool {
     if now_ms().saturating_sub(LEFT_AT.load(Relaxed)) > 1000 {
-        LEFT.store(left_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(!crate::win11(), |s| s.trim() == "1") as u8, Relaxed);
+        LEFT.store(switch(left_file().and_then(|f| std::fs::read_to_string(f).ok()), ALIGN_LEFT_DEFAULT) as u8, Relaxed);
         LEFT_AT.store(now_ms(), Relaxed);
     }
     LEFT.load(Relaxed) == 1
@@ -270,10 +280,11 @@ fn start_left_file() -> Option<PathBuf> {
 static START_LEFT: AtomicU8 = AtomicU8::new(0);
 static START_LEFT_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Re-read once a second.
+/// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Without a
+/// file `START_LEFT_DEFAULT`. Re-read once a second.
 pub fn start_left() -> bool {
     if now_ms().saturating_sub(START_LEFT_AT.load(Relaxed)) > 1000 {
-        START_LEFT.store(start_left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        START_LEFT.store(switch(start_left_file().and_then(|f| std::fs::read_to_string(f).ok()), START_LEFT_DEFAULT) as u8, Relaxed);
         START_LEFT_AT.store(now_ms(), Relaxed);
     }
     START_LEFT.load(Relaxed) == 1
@@ -605,9 +616,9 @@ pub fn reset_all() {
     set_icon_size(60);
     set_autohide_mode(AutoHide::Off);
     set_floating(false);
-    set_align_left(!crate::win11()); // as a fresh install on this Windows: left on 10, centered on 11
+    set_align_left(ALIGN_LEFT_DEFAULT); // as a fresh install
     TRAY_ALL.clear();
-    set_start_left(false);
+    set_start_left(START_LEFT_DEFAULT);
     set_alttab_per_monitor(false);
     Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 7], opacity: 100 }.apply();
 }
@@ -824,6 +835,17 @@ pub fn set_alttab_per_monitor(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_files_and_the_new_install_defaults() {
+        // a new install: app buttons at the left, Start on its own in the corner
+        assert!(switch(None, ALIGN_LEFT_DEFAULT));
+        assert!(switch(None, START_LEFT_DEFAULT));
+        // the user's choice wins either way
+        assert!(!switch(Some("0".into()), true));
+        assert!(switch(Some(" 1\r\n".into()), false));
+        assert!(!switch(Some(String::new()), true), "an empty file is a choice: off");
+    }
 
     #[test]
     fn names_round_trip_and_junk_is_normal() {

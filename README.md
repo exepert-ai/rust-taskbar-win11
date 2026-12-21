@@ -162,8 +162,22 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 - **Search** every setting as you type, from a box at the top of the sidebar: it knows other words for things and forgives typos.
 - **Resize the sidebar** by dragging its edge, and open the window full screen.
 - The Mod store banner at the top of Start is hidden unless you turn it on.
+- **Defaults for a new install** (and for Reset): app buttons on the left like Windows 10, the Start button on its own in the corner, the touch keyboard button on, and the wide running-app mark. Each one can be changed in Bar settings.
 
 ![Bar settings searched for "start": 36 settings match, from the Start button to tile columns, width, height and group cards](docs/screenshots/settings-search.webp)
+
+### Settings profiles
+
+- **Bar settings › Profiles** keeps your settings under a name ("Home", "Work") and applies one with a click; the bar starts again with them.
+- **Export to a file** and **Import from a file** take them to another PC. A profile holds every WinRust setting: the bar, Start with its groups, names, sizes and colours, the bar's pinned apps, looks and saved looks, language, the search card, the file manager, Task Manager and mods. Paths to your user folders and Program Files are adjusted to the new PC, so pinned apps find their programs there.
+- **Set up a new PC the same way:** put the `.winrust-profile` file next to `plugin-launcher.exe`. The installer's first page shows it, ticked, and writes those settings before it installs anything. From a terminal: `plugin-launcher install all --yes --profile Home.winrust-profile`.
+- Use counts, histories, reminders, window places and the monitor layout stay on each PC. Every import first keeps the settings it replaces in `%APPDATA%\WinRust\profile-backups` (the last five).
+- Mods run programs, so a profile's mods are added only when you agree (in Bar settings) or pass `--with-mods`.
+
+### Screenshots with Start open
+
+- **PrtSc and your screenshot app's keys work while Start or Bar settings is open**, and the shot shows Start. The bar runs as administrator, and Windows hides keys pressed in an administrator window from other apps' hotkeys; the bar now hands those keys to the desktop and keeps Start on screen until the capture is done.
+- **Rustshot's hotkeys are found by themselves** (from `%APPDATA%\rustshot\config.toml`). Add any other app's key in Bar settings › Windows and notifications › **Add a key…**, then press it (F7, Ctrl+Shift+X…). They are kept in `%APPDATA%\topbar-capture-keys.txt`, one a line.
 
 ### Music card
 
@@ -429,6 +443,9 @@ plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)
 plugin-launcher autoupdate               (one update check now: what the WinRust-update task runs)
+plugin-launcher profile export <file>    (this user's WinRust settings into a settings profile)
+plugin-launcher profile import <file> [--with-mods]
+plugin-launcher install <plugin>...|all --yes --profile <file> [--with-mods]   (the profile's settings first, then the install)
 ```
 
 Before installing, run `plugin-launcher install rust-explorer topbar --dry-run --json`. It prints one JSON object to stdout with a `components` array. Each entry has a one-based `order`, a `name` and a `warning`. For example, `topbar` is listed before `rust-explorer` even if you name it second. This is the order in which `install` considers the selected components. An actual install skips components that are already installed. The preview leaves settings and files alone, including the installer language. Use both flags without `--yes` or `--lang`.

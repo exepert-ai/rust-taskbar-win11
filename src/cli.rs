@@ -4,6 +4,7 @@ use crate::*;
 mod preview;
 
 const PREVIEW_USAGE: &str = "Usage: plugin-launcher install <plugin>...|all --dry-run --json";
+const PROFILE_USAGE: &str = "Settings profiles: plugin-launcher profile export <file> | profile import <file> [--with-mods] | install <plugin>...|all --yes --profile <file> [--with-mods]";
 
 fn plugin_index(name: &str) -> Option<usize> {
     PLUGINS.iter().position(|p| p.name == name)
@@ -91,14 +92,21 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         None if a == "--lang" => args.get(i + 1).cloned(),
         None => None,
     });
+    // `--profile <file>`: a settings profile written before the install (mods only with --with-mods: they run programs)
+    let profile_arg = args.iter().enumerate().find_map(|(i, a)| match a.strip_prefix("--profile=") {
+        Some(v) => Some(v.to_string()),
+        None if a == "--profile" => args.get(i + 1).cloned(),
+        None => None,
+    });
+    let with_mods = args.iter().any(|a| a == "--with-mods");
     let mut words: Vec<&str> = Vec::new();
     let mut skip = false;
     for a in args {
         if skip {
             skip = false;
-        } else if a == "--yes" || a.starts_with("--lang=") {
+        } else if a == "--yes" || a == "--with-mods" || a.starts_with("--lang=") || a.starts_with("--profile=") {
             continue;
-        } else if a == "--lang" {
+        } else if a == "--lang" || a == "--profile" {
             skip = true;
         } else {
             words.push(a);
@@ -130,6 +138,15 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             }
             // one that fails or is already there does not stop the rest
             let mut failed = false;
+            if let Some(f) = &profile_arg {
+                match crate::settings_profile::apply(Path::new(f), with_mods) {
+                    Ok(m) => say(&m),
+                    Err(e) => {
+                        failed = true;
+                        say(&tf!("ошибка: {e}", "error: {e}"));
+                    }
+                }
+            }
             for i in idx {
                 if (PLUGINS[i].installed)() {
                     say(&tf!("{} уже установлен", "{} is already installed", ja: "{} はインストール済みです", pt: "{} já está instalado", zh: "{} 已经安装", es: "{} ya está instalado", de: "{} ist bereits installiert", fr: "{} est déjà installé", tr: "{} zaten inik aslanım", tw: "{} 已經安裝", PLUGINS[i].name));
@@ -169,6 +186,8 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен", "{n} is not installed", ja: "{n} はインストールされていません", pt: "{n} não está instalado", zh: "{n} 未安装", es: "{n} no está instalado", de: "{n} ist nicht installiert", fr: "{n} n’est pas installé", tr: "{n} inik değil", tw: "{n} 尚未安裝")); 0 },
             Some(i) => uninstall_plugin(i),
         },
+        ["profile", "export", f] => crate::settings_profile::export(Path::new(f)),
+        ["profile", "import", f] => crate::settings_profile::apply(Path::new(f), with_mods),
         ["autoupdate"] => autoupdate(),
         ["autoupdate", "on"] => set_autoupdate(true),
         ["autoupdate", "off"] => set_autoupdate(false),
@@ -178,7 +197,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         },
         ["rollback"] if yes => rollback(),
         ["rollback"] => return { say(t!("Удаляет все установленные плагины. Повторите с --yes.", "Removes every installed plugin. Repeat with --yes.", ja: "インストール済みのプラグインをすべて削除します。--yes を付けてやり直してください。", pt: "Remove todos os plugins instalados. Repita com --yes.", zh: "会移除所有已安装的插件。请加上 --yes 重新执行。", es: "Quita todos los plugins instalados. Repite con --yes.", de: "Entfernt jedes installierte Plugin. Mit --yes wiederholen.", fr: "Supprime tous les composants installés. Relancez avec --yes.", tr: "Bütün pluginler yok olacak emin misin?. Eminsen --yes yaz", tw: "將移除所有已安裝的外掛程式。請加上 --yes 重新執行。")); 2 },
-        _ => return { say(usage); say(PREVIEW_USAGE); 2 },
+        _ => return { say(usage); say(PREVIEW_USAGE); say(PROFILE_USAGE); 2 },
     };
     match result {
         Ok(m) => { say(&m); 0 }

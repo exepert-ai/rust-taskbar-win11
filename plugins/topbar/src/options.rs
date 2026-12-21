@@ -9,8 +9,23 @@ pub(super) fn appdata_file(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(name)
 }
 
+/// An option's value until the user picks one (a new install, Reset): its file is missing then. Most are 0; these are
+/// on from the start: the touch keyboard button and the wide running-app mark.
+pub(crate) const fn default_of(o: Opt) -> u32 {
+    match o {
+        Opt::Keyboard => 1,
+        Opt::IndicatorStyle => 2,
+        _ => 0,
+    }
+}
+
+/// The option's value from its file's text: a number, or `default_of` without a file (or with junk in it).
+fn opt_from(o: Opt, text: Option<&str>) -> u32 {
+    text.and_then(|s| s.trim().parse().ok()).unwrap_or(default_of(o))
+}
+
 pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] {
-    OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
+    OPT_VALS.get_or_init(|| OPTS.map(|(o, f)| opt_from(o, std::fs::read_to_string(appdata_file(f)).ok().as_deref()).into()))
 }
 
 pub(crate) fn opt(o: Opt) -> u32 {
@@ -45,10 +60,11 @@ pub(crate) fn set_opt_live(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
 }
 
+/// Keeps `v`: the default leaves no file behind, any other value (0 too, when the default is not 0) is written.
 pub(crate) fn set_opt(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
     let f = appdata_file(OPTS[o as usize].1);
-    let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    let _ = if v == default_of(o) { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
 }
 
 pub(super) fn uses(name: &str) -> u32 {
@@ -82,4 +98,20 @@ pub(super) fn lnk_uses(lnk: &std::path::Path) -> u32 {
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_install_has_the_keyboard_button_and_the_wide_mark() {
+        assert_eq!(opt_from(Opt::Keyboard, None), 1);
+        assert_eq!(opt_from(Opt::IndicatorStyle, None), 2, "the wide line under a running app");
+        assert_eq!(opt_from(Opt::NoSearch, None), 0, "the rest start at 0");
+        // a choice in the file wins, 0 too (it is written now that 0 is not every option's default)
+        assert_eq!(opt_from(Opt::Keyboard, Some("0")), 0);
+        assert_eq!(opt_from(Opt::IndicatorStyle, Some(" 0\r\n")), 0);
+        assert_eq!(opt_from(Opt::IndicatorStyle, Some("junk")), 2, "junk reads as the default");
+    }
 }
