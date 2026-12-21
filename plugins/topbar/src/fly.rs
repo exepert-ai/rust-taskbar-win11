@@ -2057,7 +2057,7 @@ mod tests {
 
     #[test]
     fn start_keeps_its_rows_on_a_short_screen() {
-        use super::{rows_in, ROWS};
+        use super::{rows_in, ROWS, START_FOOT};
         assert_eq!(rows_in(640, 128), ROWS); // the usual panel: ten rows under the store banner
         assert_eq!(rows_in(640, 66), ROWS, "no banner: still ten, the panel keeps its size");
         assert_eq!(rows_in(480, 128), 7); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
