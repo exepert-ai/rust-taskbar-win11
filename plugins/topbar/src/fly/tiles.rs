@@ -137,10 +137,52 @@ pub(super) unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
     pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
 }
 
-/// The player card: under the sliders, above the footer.
-pub(super) fn media_card(w: i32) -> RECT {
+/// The music card's parts (screen px), one place for the painter and the hit test: the cover with three lines beside
+/// it (the player and its arrows, the title, the artist and album), the progress track, and a row with the elapsed
+/// time, previous / play-pause / next and the song's length.
+pub(super) struct MediaParts {
+    pub card: RECT,
+    pub art: RECT,
+    pub name: RECT,
+    pub title: RECT,
+    pub sub: RECT,
+    pub arrows: [RECT; 2], // the previous and the next player
+    pub track: RECT,       // the progress bar's hit area; the bar runs along its middle
+    pub elapsed: RECT,
+    pub total: RECT,
+    pub buttons: [RECT; 3],
+}
+
+/// The music card: under the sliders, above the footer.
+pub(super) fn media_parts(w: i32) -> MediaParts {
     let t = SL_TOP + 44 * sliders() + OUTPUT_H + 12;
-    r(16, t, w - 16, t + MEDIA_H - 8)
+    let (l, rr) = (16, w - 16);
+    let x0 = l + 12 + art::ART + 12; // the lines beside the cover
+    let (cx, row) = (w / 2, t + 100); // the buttons' row
+    let btn = |c: i32, d: i32| r(c - d / 2, row + 20 - d / 2, c + d / 2, row + 20 + d / 2);
+    MediaParts {
+        card: r(l, t, rr, t + MEDIA_H - 8),
+        art: r(l + 12, t + 12, l + 12 + art::ART, t + 12 + art::ART),
+        name: r(x0, t + 12, rr - 12, t + 29),
+        title: r(x0, t + 31, rr - 12, t + 53),
+        sub: r(x0, t + 54, rr - 12, t + 73),
+        arrows: [r(rr - 64, t + 8, rr - 38, t + 32), r(rr - 38, t + 8, rr - 12, t + 32)],
+        track: r(l + 12, t + 84, rr - 12, t + 100),
+        elapsed: r(l + 14, row, l + 92, row + 40),
+        total: r(rr - 92, row, rr - 14, row + 40),
+        buttons: [btn(cx - 56, 36), btn(cx, 40), btn(cx + 56, 36)],
+    }
+}
+
+/// The music card's player in front: its window (a button's on the bar), or a Store player started by its id. False
+/// when there is neither.
+pub(super) unsafe fn open_player(app_id: &str) -> bool {
+    let win = BTNS.with_borrow(|b| b.iter().flat_map(|b| b.wins.iter().copied()).find(|&w| crate::quick::media_matches_app(app_id, &exe_of(w), &win_aumid(w))));
+    if let Some(w) = win {
+        crate::activate::bring(w);
+        return true;
+    }
+    app_id.contains('!') && crate::activate::activate_app(app_id)
 }
 
 pub(super) fn sliders() -> i32 {

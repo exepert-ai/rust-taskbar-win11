@@ -165,6 +165,15 @@ The same language works in the Alt+Space search card and in `rs <words>`. Both s
 
 ![Bar settings searched for "start": 36 settings match, from the Start button to tile columns, width, height and group cards](docs/screenshots/settings-search.webp)
 
+### Music card
+
+The volume panel's player shows what plays in any app that reports to Windows' media controls (Spotify, Sonora, a browser):
+
+- **The cover** of the song, and the card takes a soft tint from it.
+- **A progress bar** with the elapsed time and the song's length: click or drag it to jump in the song (when the player allows it).
+- **The player's name**: click the cover or the title to bring that player to the front.
+- **More than one player** (Sonora and Spotify both open): arrows beside the name switch which one the card, and the Dynamic Island, control.
+
 ### Power, other monitors and Windows Settings
 
 - **Sleep** and **Hibernate** next to Restart and Shut down, and Hibernate in Start's footer.

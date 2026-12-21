@@ -20,6 +20,7 @@ mod start_menu; // Start's own right-click menu
 mod wsearch; // text inside files, through Windows Search
 mod files; // files, folders and text hits in Start's search
 mod notes; // the notifications under the calendar
+pub(crate) mod art; // the music card's cover: read from the player's media session, decoded and blended
 use start_menu::*;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -86,7 +87,7 @@ enum Act {
     AllPage, // "All apps ›" / "‹ Back" on a section heading: switches between the Pinned and the A-Z page
     GroupHead(usize), // a group's heading in the sections style (`items` index): grab it to move the whole group
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
-    Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
+    Media(u8),  // the music card: 0 previous, 1 play / pause, 2 next, 6 the progress bar, 7 the player in front, 8 / 9 the previous / next player
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
     SMenu(u8, u16, u8), // Start's right-click menu: panel (0 the menu, 1 its submenu), row, colour cell (0: the row)
@@ -233,7 +234,8 @@ thread_local! {
     static PIN_DRAG: Cell<Option<PinDrag>> = const { Cell::new(None) };
     static TILE_GLIDE: RefCell<HashMap<String, (f32, f32, u64)>> = RefCell::new(HashMap::new());
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
-    static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
+    static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider, 3 the song's progress bar
+    pub(super) static SEEK_AT: Cell<Option<f64>> = const { Cell::new(None) }; // where the held progress bar points (seconds)
     static MENU_X: Cell<i32> = const { Cell::new(0) };
     static CONFIRM: Cell<i32> = const { Cell::new(-1) };
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
@@ -454,7 +456,7 @@ const TILE_DY: i32 = TILE_H + 8;
 const SL_TOP: i32 = 16 + TILE_DY * 3 + 4; // the sliders' first row, under the tiles
 const SL_PCT_W: i32 = 46; // room at the right end of a slider row for its percentage label
 const OUTPUT_H: i32 = 36;
-const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
+const MEDIA_H: i32 = 154; // the music card (and its gap) under the sliders: cover and lines, progress, buttons
 
 /// Hover keys of Start's elements (each one's fade in HV): every kind has a range of its own, so no two elements share a
 /// fade (the right-click menu's rows once took the A-Z rows' keys: neither lit up). All of them are flyout keys
@@ -484,10 +486,21 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((r(tl + 66, tt + 8, tl + 96, tt + 38), a));
                 }
             }
-            let mc = media_card(w);
+            // the music card: the cover and title open the player, the arrows switch players, the bar seeks
+            let mp = media_parts(w);
+            let shown = crate::quick::MEDIA.lock().unwrap().as_ref().map(|m| (m.can_seek, m.players.len()));
+            if let Some((seek, players)) = shown {
+                v.push((RECT { right: mp.title.right, ..mp.art }, Act::Media(7)));
+                if seek {
+                    v.push((mp.track, Act::Media(6)));
+                }
+                if players > 1 {
+                    v.push((mp.arrows[0], Act::Media(8)));
+                    v.push((mp.arrows[1], Act::Media(9)));
+                }
+            }
             for j in 0..3u8 {
-                let x = mc.right - sc(16 + 40 * (3 - j as i32));
-                v.push((RECT { left: x, top: mc.top + sc(10), right: x + sc(36), bottom: mc.bottom - sc(10) }, Act::Media(j)));
+                v.push((mp.buttons[j as usize], Act::Media(j)));
             }
             let mut y = SL_TOP;
             if BRIGHT.get() >= 0 {
@@ -789,6 +802,7 @@ pub fn close() {
     free_back();
     close_menu();
     SEC_DRAG.set(None);
+    SEEK_AT.set(None);
     OPEN_PIN_GROUP.set(None);
     GROUP_RENAME.set(None);
     TILE_RENAME.set(None);
@@ -1085,6 +1099,12 @@ pub fn toggle(k: Kind) {
 // ---------- actions ----------
 
 unsafe fn slide(a: Act, x: i32, rect: RECT) {
+    if a == Act::Media(6) {
+        // the song's progress: shown where the pointer is, sought when the button comes up
+        let end = crate::quick::MEDIA.lock().unwrap().as_ref().map_or(0.0, |m| m.end);
+        SEEK_AT.set(Some(crate::player::seek_to(x, rect.left, rect.right, end)));
+        return;
+    }
     let (left, len) = (rect.left + sc(8), rect.right - rect.left - sc(16 + SL_PCT_W));
     let f = ((x - left) as f32 / len as f32).clamp(0.0, 1.0);
     if a == Act::VolSlide {
@@ -1201,6 +1221,18 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
             _ => {}
         },
+        Act::Media(6) => {
+            DRAG.set(3);
+            SetCapture(FH.get());
+            slide(a, x, rect);
+        }
+        Act::Media(7) => {
+            let app = crate::quick::MEDIA.lock().unwrap().as_ref().map(|m| m.app_id.clone()).unwrap_or_default();
+            if tiles::open_player(&app) {
+                close();
+            }
+        }
+        Act::Media(j @ (8 | 9)) => crate::quick::switch_player(if j == 9 { 1 } else { -1 }),
         Act::Media(j) => {
             if crate::quick::MEDIA.lock().unwrap().is_some() {
                 crate::quick::media(j);
@@ -1632,7 +1664,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             }
             if DRAG.get() != 0 {
-                let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
+                let want = match DRAG.get() {
+                    1 => Act::VolSlide,
+                    2 => Act::BrightSlide,
+                    _ => Act::Media(6),
+                };
                 if let Some((rc, a)) = rects(k).into_iter().find(|(_, a)| *a == want) {
                     slide(a, x, rc);
                 }
@@ -1781,6 +1817,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 ReleaseCapture();
                 if d == 2 {
                     set_brightness(BRIGHT.get());
+                }
+                if let Some(at) = SEEK_AT.take().filter(|_| d == 3) {
+                    crate::quick::seek(at);
+                    InvalidateRect(hw, null(), 0);
                 }
             }
         }

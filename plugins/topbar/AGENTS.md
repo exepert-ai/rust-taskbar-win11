@@ -21,6 +21,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `fit.rs` | how long the bar must be to fit its buttons (pure, tested) |
 | `fly.rs` | Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery (+ br |
 | `fly/appicons.rs` | loading icons of the Start list in the background. |
+| `fly/art.rs` | the music card's cover: read from the player's media session, decoded with WIC (middle square, rounded), its tint, blended each paint. |
 | `fly/calendar.rs` | the month grid and reminders. |
 | `fly/draw.rs` | drawing the flyouts. |
 | `fly/menus.rs` | context menus and the output device list. |
@@ -39,6 +40,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `notif.rs` | The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses |
 | `options.rs` | the settings files and use counters. |
 | `paint.rs` | drawing the bar. |
+| `player.rs` | the music card's rules: times, the position between the player's reports, seeking, player names, the cover's corners and tint, switching players (pure, tested) |
 | `pinmatch.rs` | Which pin a window belongs to: the rule that puts a window on a pinned button, kept apart from the Win32 code |
 | `pins.rs` | pinned apps: load, pin, unpin, drop a file on the bar. |
 | `placement.rs` | the work area and how windows fit around the bar. |
