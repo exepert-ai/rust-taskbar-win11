@@ -286,7 +286,7 @@ impl App {
                 }
                 _ => {
                     let on = setting_on(*id, d);
-                    let enabled = !(*id == SettingId::Etw && !d.is_admin);
+                    let enabled = *id != SettingId::Etw || d.is_admin;
                     let t = R::new(ctl.r - g.px(44.0), r.t + r.h() / 2 - g.px(10.0), ctl.r, r.t + r.h() / 2 + g.px(10.0));
                     g.round(t, g.px(10.0), Some(if on { th.accent } else { th.bg }), Some(if on { th.accent } else { th.dim }));
                     let kn = g.px(7.0);
