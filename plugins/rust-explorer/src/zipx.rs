@@ -8,6 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod mark;
+
 // ---------- CRC-32 ----------
 
 const fn crc_tables() -> [[u32; 256]; 8] {
@@ -1029,7 +1031,7 @@ fn from_dos(t: (u16, u16)) -> Option<SystemTime> {
     t100.checked_sub(116_444_736_000_000_000).map(|x| UNIX_EPOCH + Duration::from_nanos(x * 100))
 }
 
-fn set_mtime(path: &Path, t: SystemTime) {
+pub(crate) fn set_mtime(path: &Path, t: SystemTime) {
     use std::os::windows::fs::OpenOptionsExt;
     // FILE_FLAG_BACKUP_SEMANTICS lets a folder be opened too
     if let Ok(f) = fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(path) {
@@ -1146,7 +1148,7 @@ fn decode_name(b: &[u8], flags: u16) -> String {
 }
 
 /// The path of an entry under `out`, or None for one that would land outside it (zip-slip) or has no name.
-fn safe_path(out: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn safe_path(out: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let mut p = out.to_path_buf();
     let mut any = false;
     for c in name.replace('\\', "/").split('/') {
@@ -1236,6 +1238,7 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     total(entries.iter().map(|e| e.usize).sum());
     let mut dirs = vec![];
+    let mark = mark::of(archive);
     for e in entries {
         let Some(rel) = pick(&e.name) else { continue };
         let Some(path) = safe_path(out, &rel)? else { continue };
@@ -1258,6 +1261,9 @@ fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<Strin
             fs::create_dir_all(d).map_err(ctx)?;
         }
         let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
+        if let Some(m) = &mark {
+            mark::put(&path, m); // before set_modified: it changes the time
+        }
         let src = io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
         let (crc, size) = match e.method {
             0 => {
