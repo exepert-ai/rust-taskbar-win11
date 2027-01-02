@@ -385,7 +385,7 @@ pub fn run() {
         ui::dark_title(h);
         ShowWindow(h, SW_SHOWNORMAL);
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut msg) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
