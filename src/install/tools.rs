@@ -90,14 +90,14 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
     })
 }
 
-/// Ends the tool and deletes its folder (one of our own, nothing else lives there). Whatever is still held after the retries
+/// Ends the tool and deletes its exe, and its folder when nothing else is in there. Whatever is still held after the retries
 /// is reported instead of left behind silently (#422).
 pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     if let Some(n) = lnk {
         let _ = fs::remove_file(start_lnk(n));
     }
     i18n::proc::kill_exe(&dir.join(exe));
-    soft(&dir.display().to_string(), retry(|| fs::remove_dir_all(dir)));
+    soft(exe, i18n::owned::remove(dir, &[exe]));
 }
 
 pub(crate) fn wt_dir() -> PathBuf {

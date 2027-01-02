@@ -616,7 +616,7 @@ fn install() -> Result<(), String> {
 
 fn uninstall() -> Result<(), String> {
     ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }}; Start-Sleep 1"))?;
-    let _ = std::fs::remove_dir_all(install_dir());
+    let _ = winrust_common::owned::remove(&install_dir(), &["rs.exe", "rs-launcher.exe", "serve-?.log"]);
     // the service's saved indexes live in SYSTEM's profile
     let _ = std::fs::remove_dir_all(PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\config\systemprofile\AppData\Local\rs-search"));
     println!("uninstalled");

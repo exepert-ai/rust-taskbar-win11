@@ -77,6 +77,6 @@ pub(crate) fn uninstall() -> Result<(), String> {
     }
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
-    let _ = fs::remove_dir_all(prog_dir());
+    soft("rs-search", winrust_common::owned::remove(&prog_dir(), &["rs.exe", "rs-launcher.exe", "serve-?.log"]));
     files
 }

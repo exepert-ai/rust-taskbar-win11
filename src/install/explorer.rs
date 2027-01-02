@@ -192,6 +192,9 @@ fn restore_service_trim() -> Result<(), String> {
 
 mod folder_backup;
 
+/// What uninstalling takes out of `rx_dir()`: the programs and the saved folder bindings (`rx_folders_bak`).
+const RX_FILES: [&str; 3] = ["rust-explorer.exe", "rs-shell.exe", "folders-?.reg"];
+
 /// In our Program Files folder (admin-only): a .reg a user could plant would be imported by the elevated uninstall.
 pub(crate) fn rx_folders_bak(i: usize) -> PathBuf {
     rx_dir().join(format!("folders-{i}.reg"))
@@ -459,12 +462,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.
-        let dir = rx_dir();
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
-        }
+        winrust_common::owned::remove(&rx_dir(), &RX_FILES)?;
         return remove_dword(RX_SETUP_PENDING);
     }
     if !has_snapshot && !rx_dir().join("rust-explorer.exe").is_file() {
@@ -494,6 +492,6 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     if has_snapshot {
         remove_snapshot?;
     }
-    let _ = fs::remove_dir_all(rx_dir());
+    soft("rust-explorer", winrust_common::owned::remove(&rx_dir(), &RX_FILES));
     Ok(())
 }

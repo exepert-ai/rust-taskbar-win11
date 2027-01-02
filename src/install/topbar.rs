@@ -90,7 +90,7 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     if !rx_dir().join("rust-explorer.exe").is_file() {
         winrust_common::settings::ensure_explorer_shell(); // with rust-explorer still there, rs-shell keeps the session
     }
-    let _ = fs::remove_dir_all(bar_dir());
+    soft("topbar", winrust_common::owned::remove(&bar_dir(), &["topbar.exe", "reshell.exe", "topbar.cfg"]));
     cleaner_release(tm_dir().join("rtaskmgr-win32.exe").is_file());
     r
 }
