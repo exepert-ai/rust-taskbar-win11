@@ -1962,7 +1962,7 @@ fn main() {
             win
         };
         let mut msg = std::mem::zeroed();
-        while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+        while winrust_common::msg::next(&mut msg) {
             // Before translating or dispatching to the focused child: the list, address/search
             // edit and navigation all share this shortcut, but owned dialogs have their own root.
             if msg.message == WM_KEYDOWN && msg.wParam == b'W' as usize
