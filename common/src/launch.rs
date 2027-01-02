@@ -10,7 +10,8 @@
 //! the program gets the session's own token, borrowed from sihost.exe (or Explorer), so it can still ask UAC for more.
 //! `runas /trustlevel:0x20000` made a "basic user" token out of the caller's admin one instead, and UAC cannot raise that:
 //! an app opened from the bar that asked for admin rights got a copy without them, quietly (WinRust Disk relaunched
-//! itself that way forever). Other callers keep `runas /trustlevel`; ShellExecuteW is the last resort.
+//! itself that way forever). Other callers keep `runas /trustlevel`; ShellExecuteW is the last resort, and only for them:
+//! from an elevated caller it would pass the admin rights on.
 
 use std::{path::Path, process::Command};
 
@@ -50,38 +51,84 @@ fn is_uri(t: &str) -> bool {
 }
 
 /// Starts a program with the desktop user's normal token, without a UAC prompt: true when something was started.
-/// `runas` starts executables only (it cannot pass them arguments), so the console and control-panel files go through the
-/// shell's own association, which is also where their elevation comes from.
+/// `runas` starts executables only (it cannot pass them arguments), so from a normal caller the console and control-panel
+/// files go through the shell's own association. An elevated caller never does that: the association would hand them its
+/// admin rights without a prompt (see [`elevated_line`]).
 pub fn program(target: &str) -> bool {
     use std::os::windows::process::CommandExt;
-    let target = target.trim().trim_matches('"');
+    let target = target.trim().trim_matches('"').trim();
     if target.is_empty() {
         return false;
     }
-    if matches!(ext_of(target).as_str(), "exe" | "com" | "scr") {
-        if elevated() && as_session_user(&format!("\"{target}\"")) {
-            return true;
-        }
-        if Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
-            return true;
-        }
+    if elevated() {
+        return as_user(&elevated_line(target));
+    }
+    if matches!(ext_of(target).as_str(), "exe" | "com" | "scr")
+        && Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok()
+    {
+        return true;
     }
     shell_execute(target)
 }
 
+/// The command line an elevated caller starts for `target`, to be given the user's token: the program itself, control.exe
+/// for an applet, cmd.exe for a batch file or a console (`start` is the shell, which asks UAC for mmc as usual), and
+/// explorer.exe for anything else.
+fn elevated_line(target: &str) -> String {
+    let in_system = |name: &str| if name.contains(['\\', '/', ':']) { name.to_string() } else { system_program(name) };
+    match ext_of(target).as_str() {
+        "exe" | "com" | "scr" => {
+            let full = in_system(target);
+            quoted_arg(if Path::new(&full).is_file() { &full } else { target }) // wt.exe is not a system program
+        }
+        "cpl" => format!("{} {}", quoted_arg(&system_program("control.exe")), quoted_arg(&in_system(target))),
+        "msc" => format!("{} /d /c start \"\" {}", quoted_arg(&system_program("cmd.exe")), quoted_arg(&in_system(target))),
+        "bat" | "cmd" => format!("{} /d /s /c \"{}\"", quoted_arg(&system_program("cmd.exe")), quoted_arg(target)),
+        _ => format!("{} {}", quoted_arg(&system_program("explorer.exe")), quoted_arg(target)),
+    }
+}
+
+/// The full path of a Windows program for a caller that may run elevated. A bare name can lead elsewhere: ShellExecuteW
+/// reads the user's own `App Paths` keys, CreateProcess the caller's folder.
+pub fn system_program(name: &str) -> String {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+    let mut buf = [0u16; 260];
+    // these two sit in the Windows folder itself
+    let windows = ["explorer.exe", "regedit.exe"].iter().any(|n| name.eq_ignore_ascii_case(n));
+    let n = unsafe { if windows { GetWindowsDirectoryW(buf.as_mut_ptr(), 260) } else { GetSystemDirectoryW(buf.as_mut_ptr(), 260) } } as usize;
+    let dir = if n == 0 || n >= buf.len() { if windows { r"C:\Windows".into() } else { r"C:\Windows\System32".into() } } else { String::from_utf16_lossy(&buf[..n]) };
+    format!(r"{dir}\{name}")
+}
+
+/// An elevated caller's command line with the user's rights: the session's own token, else a "basic user" one. Never the
+/// caller's own: nothing starting is better than starting with admin rights nobody agreed to.
+fn as_user(cmdline: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    as_session_user(cmdline) || Command::new(system_program("runas.exe")).args(["/trustlevel:0x20000", cmdline]).creation_flags(NO_WINDOW).spawn().is_ok()
+}
+
 /// Starts an executable with arguments using the desktop user's normal token.
-pub(crate) fn executable_args(exe: &Path, args: &[&str]) -> bool {
-    use std::{os::windows::process::CommandExt, process::Stdio};
+pub fn executable_args(exe: &Path, args: &[&str]) -> bool {
+    use std::process::Stdio;
     if elevated() {
         let mut cmdline = quoted_arg(&exe.to_string_lossy());
         for arg in args {
             cmdline.push(' ');
             cmdline.push_str(&quoted_arg(arg));
         }
-        return as_session_user(&cmdline)
-            || Command::new("runas").args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
+        return as_user(&cmdline);
     }
     Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+}
+
+/// `exe /select,"path"` with the desktop user's normal token: both file managers read the switch unquoted, as Explorer does.
+pub(crate) fn select(exe: &Path, path: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let arg = format!("/select,\"{path}\"");
+    if elevated() {
+        return as_user(&format!("{} {arg}", quoted_arg(&exe.to_string_lossy())));
+    }
+    Command::new(exe).raw_arg(arg).spawn().is_ok()
 }
 
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
@@ -197,7 +244,29 @@ fn shell_execute(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_program;
+    use super::{elevated_line, is_program, system_program};
+
+    #[test]
+    fn an_elevated_caller_starts_everything_through_a_named_program() {
+        let sys = |n: &str| format!("\"{}\"", system_program(n));
+        assert_eq!(elevated_line("cmd.exe"), sys("cmd.exe"));
+        assert_eq!(elevated_line("explorer.exe"), sys("explorer.exe"));
+        assert_eq!(elevated_line("wt.exe"), "\"wt.exe\"", "not in System32: found by its name as before");
+        assert_eq!(elevated_line(r"C:\My App\tool.com"), r#""C:\My App\tool.com""#);
+        assert_eq!(elevated_line("appwiz.cpl"), format!("{} {}", sys("control.exe"), sys("appwiz.cpl")));
+        assert_eq!(elevated_line("devmgmt.msc"), format!("{} /d /c start \"\" {}", sys("cmd.exe"), sys("devmgmt.msc")));
+        assert_eq!(elevated_line(r"C:\My Scripts\a.bat"), format!(r#"{} /d /s /c ""C:\My Scripts\a.bat"""#, sys("cmd.exe")));
+        for other in [r"C:\App.lnk", r"C:\setup.msi", r"C:\a.ps1", "regedit"] {
+            assert_eq!(elevated_line(other), format!("{} \"{other}\"", sys("explorer.exe")));
+        }
+    }
+
+    #[test]
+    fn system_programs_are_where_windows_keeps_them() {
+        for p in ["cmd.exe", "control.exe", "runas.exe", "taskkill.exe", "explorer.exe", "regedit.exe"] {
+            assert!(std::path::Path::new(&system_program(p)).is_file(), "{p}");
+        }
+    }
 
     #[test]
     fn programs_are_told_from_shell_targets() {

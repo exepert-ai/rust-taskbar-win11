@@ -790,7 +790,7 @@ unsafe fn run(hw: HWND, t: &Target, c: Cmd) -> bool {
             return true;
         }
         (Target::App { path, .. }, Cmd::RunAs) => {
-            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(path).as_ptr(), null(), null(), SW_SHOWNORMAL);
+            crate::elevate::runas(path);
             return true;
         }
         (Target::App { path, .. }, Cmd::Reveal) => {
