@@ -1,4 +1,4 @@
-//! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate` as SYSTEM at boot and once a day.
+//! Automatic updates without a UAC prompt, when turned on: a scheduled task runs `WinRust.exe autoupdate` as SYSTEM at boot and once a day.
 //! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
 //! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
 //! only files that are already in Program Files get replaced.
@@ -138,7 +138,11 @@ pub(crate) fn current() -> &'static str {
 }
 
 /// Asks GitHub for the latest signed manifest (only to compare versions, nothing is installed); remembers a newer one in `NEWER`.
+/// Not while updates are off: WinRust's release is not a new version of this copy.
 pub(crate) fn look_for_update() -> Option<String> {
+    if !autoupdate_enabled() {
+        return None;
+    }
     let work = env::temp_dir().join(format!("winrust-vercheck-{}", std::process::id()));
     fs::create_dir_all(&work).ok()?;
     let r = (|| {
@@ -201,7 +205,7 @@ fn check(work: &Path) -> Result<String, String> {
     } else { Err(format!("{msg}; {}", errs.join("; "))) }
 }
 
-/// After install / uninstall: the task and the installer copy exist exactly while at least one plugin is installed.
+/// After install / uninstall: the installer copy (and the task, with updates on) exists exactly while at least one plugin is installed.
 pub(crate) fn updater_sync() {
     if PLUGINS.iter().any(|p| (p.installed)()) {
         soft(t!("автообновление не включено", "automatic updates were not enabled", ja: "自動更新は有効になりませんでした", pt: "as atualizações automáticas não foram ativadas", zh: "未启用自动更新", es: "no se activaron las actualizaciones automáticas", de: "automatische Updates wurden nicht aktiviert", fr: "les mises à jour automatiques n’étaient pas activées", tr: "otomatik güncellemeler etkinleştirilmedi", tw: "未啟用自動更新"), enable());
@@ -212,9 +216,10 @@ pub(crate) fn updater_sync() {
     }
 }
 
-/// Whether automatic updates are enabled (HKLM\...\Uninstall\WinRust AutoUpdate != 0).
+/// Whether automatic updates are enabled (HKLM\...\Uninstall\WinRust AutoUpdate). Off until someone turns them on: `BASE`
+/// holds WinRust's own releases, which would replace this copy's programs. rust-settings reads the value the same way.
 pub(crate) fn autoupdate_enabled() -> bool {
-    out("reg", &["query", ARP, "/v", "AutoUpdate"]).ok().and_then(|s| i18n::reg::value(&s).map(|(_, d)| d != "0x0" && d != "0")).unwrap_or(true)
+    reg_dword(ARP, "AutoUpdate").is_some_and(|v| v != 0)
 }
 
 /// Turns automatic updates on or off: persists `AutoUpdate` in HKLM and enables or disables the scheduled task.
