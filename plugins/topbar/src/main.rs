@@ -57,6 +57,7 @@ mod rem; // reminders of the calendar
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
 mod thumbs;
 mod fit;
+mod elevate; // "Run as administrator" through a normal-rights copy, so that UAC asks
 mod preview_material;
 mod wmi;
 mod grouping; // which windows share one taskbar button
@@ -1021,6 +1022,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn main() {
+    if elevate::run_child() {
+        return;
+    }
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));

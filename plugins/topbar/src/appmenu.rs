@@ -183,7 +183,7 @@ pub(super) unsafe fn app_menu(hwnd: HWND, h: i32) {
                 for pid in pids {
                     let p = OpenProcess(1, 0, pid); // PROCESS_TERMINATE; works on elevated apps when the bar itself runs elevated
                     if p.is_null() || TerminateProcess(p, 1) == 0 {
-                        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/F /T /PID {pid}")).as_ptr(), null(), SW_HIDE);
+                        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&winrust_common::launch::system_program("taskkill.exe")).as_ptr(), wide(&format!("/F /T /PID {pid}")).as_ptr(), null(), SW_HIDE);
                     }
                     if !p.is_null() {
                         CloseHandle(p);
