@@ -77,14 +77,27 @@ pub(crate) unsafe fn drifted(primary: Option<([i32; 4], [i32; 4])>) -> bool {
 
 /// Creates, moves or removes the bars to match the monitors and settings. Called whenever the main bar is placed.
 pub(crate) unsafe fn sync() {
-    let want = if enabled() { others() } else { Vec::new() };
-    if bars().iter().map(|b| b.1).ne(want.iter().copied()) {
-        release();
+    if !enabled() {
+        if !bars().is_empty() {
+            release();
+        }
+        return;
+    }
+    let want = others();
+    let had = bars();
+    if had.iter().map(|b| b.1).ne(want.iter().copied()) {
+        // only what changed: giving every strip back here resized the maximized windows of all monitors twice
+        let keep = workarea::reuse(&had.iter().map(|b| b.1).collect::<Vec<_>>(), &want);
+        for (i, (w, _)) in had.iter().enumerate() {
+            if !keep.contains(&Some(i)) {
+                DestroyWindow(*w);
+            }
+        }
         let hi = GetModuleHandleW(null());
         let class = wide("topbar_second");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
-        let made = want.iter().map(|&m| (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, m[0], m[1], 1, 1, null_mut(), null_mut(), hi, null()), m)).collect();
-        BARS.set(made);
+        let new = |m: [i32; 4]| CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, m[0], m[1], 1, 1, null_mut(), null_mut(), hi, null());
+        BARS.set(want.iter().zip(keep).map(|(&m, k)| (k.map_or_else(|| new(m), |i| had[i].0), m)).collect());
     }
     for (w, m) in bars() {
         apply_opacity(w);

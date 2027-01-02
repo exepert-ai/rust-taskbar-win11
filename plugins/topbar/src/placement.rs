@@ -7,8 +7,57 @@ thread_local! {
     pub(super) static BAR_WORK: Cell<(i32, i32, i32, i32)> = const { Cell::new((-1, -1, -1, -1)) }; // last work area reserved by place()
     pub(super) static BAR_SCREEN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // primary screen (cx, cy) when BAR_WORK was computed
     pub(super) static LAST_APPBAR: Cell<(u32, i32, i32, i32, i32)> = const { Cell::new((u32::MAX, 0, 0, 0, 0)) }; // last (edge, rect) sent via ABM_SETPOS
-    pub(super) static DISPLAY_AT: Cell<u64> = const { Cell::new(0) }; // timestamp of last WM_DISPLAYCHANGE
+    static SETTLING: Cell<u32> = const { Cell::new(0) }; // WM_DISPLAYCHANGEs since the screens were last still, 0 = they are
+    static REFIT: Cell<bool> = const { Cell::new(false) }; // the placement after a display change: check every maximized window
     pub(super) static DRIFT_GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // work-area drift correction budget (#312)
+}
+
+const SETTLE_MS: u32 = 500;
+
+/// A display change comes as a burst (a monitor waking up drops out and returns): the bars wait until the screens have
+/// been still for a moment and are then placed once, instead of resizing every maximized window at each step.
+pub(super) unsafe fn display_changed(hwnd: HWND) {
+    reset_drift_gate();
+    SETTLING.set(SETTLING.get() + 1);
+    SetTimer(hwnd, DISPLAY_TIMER, SETTLE_MS, None); // starts over with every change
+}
+
+pub(super) unsafe fn display_settled(hwnd: HWND) {
+    KillTimer(hwnd, DISPLAY_TIMER);
+    let changes = SETTLING.replace(0);
+    log_display(&format!("display change x{changes}, screen {}x{}, others {:?}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), second::others()));
+    REFIT.set(true);
+    place(hwnd);
+    REFIT.set(false);
+}
+
+pub(super) fn settling() -> bool {
+    SETTLING.get() != 0
+}
+
+/// %APPDATA%\topbar-display.log: what made the bar place itself again, to tell a monitor that reconnects from Explorer
+/// taking the work area back. Starts over at 64 KB.
+fn log_display(what: &str) {
+    use std::io::Write;
+    let p = appdata_file("topbar-display.log");
+    let full = std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024);
+    let mut t: SYSTEMTIME = unsafe { zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!full).truncate(full).open(p) {
+        let _ = writeln!(f, "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {what}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    }
+}
+
+/// Runs `f` in real pixels. The bar itself sees monitors of another scale than the primary's resized to that one, and a
+/// maximized window measured that way is a pixel or so off.
+unsafe fn real_pixels<T>(f: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext;
+    let prev = SetThreadDpiAwarenessContext(-4isize as _);
+    let r = f();
+    if !prev.is_null() {
+        SetThreadDpiAwarenessContext(prev);
+    }
+    r
 }
 
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
@@ -83,16 +132,22 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
     GetMonitorInfoW(mon, &mut mi);
     let cur = mi.rcWork;
     let changed = (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom);
+    let refit_all = REFIT.get();
+    if !changed && !refit_all {
+        return;
+    }
+    real_pixels(|| GetMonitorInfoW(mon, &mut mi));
+    let old = mi.rcWork;
     if changed {
         // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
         PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
     }
-    let refit_all = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 2500;
-    if changed || refit_all {
-        let wf = WorkFit { mon, screen: mi.rcMonitor, old: cur, want, refit_all };
+    real_pixels(|| {
+        GetMonitorInfoW(mon, &mut mi);
+        let wf = WorkFit { mon, screen: mi.rcMonitor, old, want: mi.rcWork, refit_all };
         EnumWindows(Some(fit_maximized), &wf as *const WorkFit as isize);
-    }
+    });
 }
 
 /// Restores the primary work area after Explorer overwrites it. If the screen size changed, re-places the bar;
@@ -130,8 +185,16 @@ pub(super) fn drift_gate((start, n): (u64, u32), now: u64) -> ((u64, u32), bool)
 }
 
 pub(super) unsafe fn may_fix_drift() -> bool {
+    if settling() {
+        return false; // display_settled() puts everything right at once
+    }
     let (next, ok) = drift_gate(DRIFT_GATE.get(), now_ms());
     DRIFT_GATE.set(next);
+    if ok {
+        let mut now: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut now as *mut _ as *mut _, 0);
+        log_display(&format!("work area taken back: wanted {:?}, found {:?}, others (monitor, work area) {:?}", BAR_WORK.get(), (now.left, now.top, now.right, now.bottom), second::work_areas()));
+    }
     ok
 }
 
@@ -179,10 +242,15 @@ pub(super) unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
     if covers_monitor(r, wf.screen, style & WS_CAPTION == WS_CAPTION, true) {
         return 1; // borderless fullscreen window with WS_MAXIMIZE set: leave it alone
     }
-    let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
-    let (fx, fy) = frame_overhang(style, r, wf.old, GetSystemMetrics(SM_CXFRAME) + pad, GetSystemMetrics(SM_CYFRAME) + pad);
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
+    let (mut dpi, mut dpi_y) = (96, 96);
+    GetDpiForMonitor(wf.mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    let metric = |m| GetSystemMetricsForDpi(m, dpi);
+    let pad = metric(SM_CXPADDEDBORDER);
+    let (fx, fy) = frame_overhang(style, r, wf.old, metric(SM_CXFRAME) + pad, metric(SM_CYFRAME) + pad);
     let n = maximized_rect(r, wf.old, wf.want, fx, fy, wf.refit_all);
-    if (n.left, n.top, n.right, n.bottom) != (r.left, r.top, r.right, r.bottom) && n.right > n.left && n.bottom > n.top {
+    // a couple of pixels are rounding (an app that is not DPI aware on a scaled monitor), not a wrong size
+    if !workarea::near([n.left, n.top, n.right, n.bottom], [r.left, r.top, r.right, r.bottom], 2) && n.right > n.left && n.bottom > n.top {
         SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
     fit_normal(h);

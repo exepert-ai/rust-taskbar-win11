@@ -23,9 +23,39 @@ pub(crate) fn drifted(primary: Option<([i32; 4], [i32; 4])>, others: &[([i32; 4]
     primary.is_some_and(|(want, now)| want != now) || others.iter().any(|&(monitor, work_area)| work_area_lost(monitor, work_area, strip, top))
 }
 
+/// For each wanted monitor the index of the bar that serves it: the one already there, else a bar whose own monitor is
+/// gone (it moves over), else `None` (a new one). Bars not named are to be removed. A monitor that did not change keeps
+/// its bar whatever happened to the others, so nothing on it flickers.
+pub(crate) fn reuse(have: &[[i32; 4]], want: &[[i32; 4]]) -> Vec<Option<usize>> {
+    let mut spare: Vec<usize> = (0..have.len()).filter(|&i| !want.contains(&have[i])).rev().collect();
+    want.iter().map(|m| have.iter().position(|h| h == m).or_else(|| spare.pop())).collect()
+}
+
+/// True when two rectangles differ by no more than `by` pixels on every edge.
+pub(crate) fn near(a: [i32; 4], b: [i32; 4], by: i32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_monitor_keeps_its_bar() {
+        const LEFT: [i32; 4] = [-1920, 0, 0, 1080];
+        assert_eq!(reuse(&[SIDE, LEFT], &[SIDE, LEFT]), [Some(0), Some(1)]);
+        assert_eq!(reuse(&[SIDE, LEFT], &[LEFT, SIDE]), [Some(1), Some(0)]); // only the order changed
+        assert_eq!(reuse(&[SIDE, LEFT], &[LEFT]), [Some(1)]); // one unplugged
+        assert_eq!(reuse(&[LEFT], &[SIDE, LEFT]), [None, Some(0)]); // and back
+        assert_eq!(reuse(&[SIDE, LEFT], &[MAIN, LEFT]), [Some(0), Some(1)]); // one changed its resolution
+        assert_eq!(reuse(&[SIDE, LEFT], &[]), []);
+    }
+
+    #[test]
+    fn rounding_is_not_a_wrong_size() {
+        assert!(near([1912, -8, 3008, 1886], [1913, -7, 3007, 1885], 2));
+        assert!(!near([1912, -8, 3008, 1886], [1912, -8, 3008, 1928], 2));
+    }
 
     const MAIN: [i32; 4] = [0, 0, 1920, 1200];
     const SIDE: [i32; 4] = [1920, 0, 3840, 1280];
