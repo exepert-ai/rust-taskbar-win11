@@ -219,7 +219,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 3. Later, to rebuild and reinstall only the bar: `scripts\update-plugin.ps1 topbar`.
 
 > [!IMPORTANT]
-> The installer also creates WinRust's automatic updates: a `WinRust-update` task that installs **WinRust's own** newer releases, which would put WinRust's programs back in place of this build's. To keep this build, disable that task in Task Scheduler (as administrator: `schtasks /Change /TN WinRust-update /Disable`).
+> Automatic updates are off in this copy: they install **WinRust's own** newer releases, which would put WinRust's programs back in place of this build's. An install made before this change may still have them on: run this build's installer again, or `plugin-launcher autoupdate off` as administrator. To update this build, pull and build again.
 
 The screenshots on this page are drawn off screen from a demo setup by `scripts\readme-shots.ps1`, so they show none of the PC's own apps.
 
@@ -271,7 +271,7 @@ Windows Search is optional: on a stripped Windows (for example a debloated LTSC 
 
 If UAC asks for **another administrator's** password, the per-user settings (startup entries, scheduled tasks, PowerShell profile, search permissions) still go to the user who is signed in, not to the administrator you typed. If the installer cannot tell who that is, it stops before changing anything.
 
-**Automatic updates:** after the first install, a `WinRust-update` scheduled task (runs as SYSTEM, no UAC prompt) checks the latest release at boot and once a day. It downloads the new `WinRust.exe` (and any program a release ships on its own), checks each file against a manifest signed with the project's key (a tampered or unsigned release is refused); the new `WinRust.exe` then replaces the installed programs that differ from the ones it carries. Only files that are already installed are replaced. A running program switches to the new version the next time it starts (sign-in or reboot). Log: `%ProgramData%\plugin-launcher\install.log` (`autoupdate:` lines). To turn it off, disable the `WinRust-update` task in Task Scheduler; **Remove WinRust** deletes it.
+**Automatic updates** (off in this copy; `plugin-launcher autoupdate on` turns them on and replaces this build with WinRust's releases): a `WinRust-update` scheduled task (runs as SYSTEM, no UAC prompt) checks the latest release at boot and once a day. It downloads the new `WinRust.exe` (and any program a release ships on its own), checks each file against a manifest signed with the project's key (a tampered or unsigned release is refused); the new `WinRust.exe` then replaces the installed programs that differ from the ones it carries. Only files that are already installed are replaced. A running program switches to the new version the next time it starts (sign-in or reboot). Log: `%ProgramData%\plugin-launcher\install.log` (`autoupdate:` lines). To turn it off again, run `plugin-launcher autoupdate off`; **Remove WinRust** deletes the task.
 
 **Manual update:** download the new `WinRust.exe` from the releases page, run it as administrator and press **Update** on the Express card (it reinstalls what is installed and adds what is missing), or use Custom. An existing `rust-explorer` stays ticked. Your settings and the saved original Windows values stay.
 
@@ -442,7 +442,8 @@ plugin-launcher update <plugin>|all        (reinstall from payload\ next to the 
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)
-plugin-launcher autoupdate               (one update check now: what the WinRust-update task runs)
+plugin-launcher autoupdate on|off        (WinRust's own releases over this build; off by default)
+plugin-launcher autoupdate               (one update check now, when on: what the WinRust-update task runs)
 plugin-launcher profile export <file>    (this user's WinRust settings into a settings profile)
 plugin-launcher profile import <file> [--with-mods]
 plugin-launcher install <plugin>...|all --yes --profile <file> [--with-mods]   (the profile's settings first, then the install)

@@ -321,7 +321,7 @@ pub(super) fn pages() -> Vec<Page> {
                 Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建").into(), reg("CurrentBuild")),
                 head("WinRust"),
                 Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), winrust_version()),
-                Row::Switch(t!("Автообновление", "Auto-update", ja: "自動更新", pt: "Atualização automática", zh: "自动更新").into(), winrust_autoupdate_on, Op::WinRustAutoUpdate),
+                Row::Switch(t!("Ставить релизы WinRust вместо этой сборки", "Install WinRust's releases over this build", ja: "このビルドを WinRust のリリースで更新", pt: "Instalar as versões do WinRust sobre esta", zh: "用 WinRust 官方版本替换此版本").into(), winrust_autoupdate_on, Op::WinRustAutoUpdate),
             ],
         },
     ]
@@ -348,7 +348,7 @@ pub(super) fn winrust_version() -> String {
 }
 
 pub(super) fn winrust_autoupdate_on() -> Option<bool> {
-    winrust_home().join("WinRust.exe").is_file().then(|| sys::dword(HKEY_LOCAL_MACHINE, WINRUST_ARP, "AutoUpdate") != Some(0))
+    winrust_home().join("WinRust.exe").is_file().then(|| sys::dword(HKEY_LOCAL_MACHINE, WINRUST_ARP, "AutoUpdate").is_some_and(|v| v != 0))
 }
 
 pub(super) fn set_winrust_autoupdate(on: bool) {
