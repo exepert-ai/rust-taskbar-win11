@@ -131,7 +131,7 @@ pub(crate) const ID_ROLLBACK: usize = 1;
 pub(crate) const ID_OK: usize = 2;
 pub(crate) const ID_CANCEL: usize = 3;
 pub(crate) const ID_SWITCH: usize = 4;
-pub(crate) const ID_GEAR: usize = 5;
+const ID_GEAR: usize = 50; // + plugin index: opens its settings panel
 pub(crate) const ID_LANG: usize = 6;
 pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with rust-explorer
 pub(crate) const ID_ALL: usize = 8; // "select all / none" on the custom page
@@ -143,6 +143,7 @@ const ID_TRY: usize = 13; // "try without installing" on the first page, nothing
 const ID_SAFE: usize = 14;
 const ID_UPD_MODE: usize = 15; // custom page: switch between install / remove and "update selected" (#539)
 const ID_PROFILE: usize = 16; // first page: apply the settings profile found next to the installer
+const ID_KEEP_WS: usize = 17; // settings panel: keep Windows Search on
 const MODE_CARDS: [usize; 3] = [ID_EXPRESS, ID_CUSTOM, ID_SAFE];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -260,11 +261,9 @@ pub(crate) fn row_box(k: usize, _w: f32) -> Box4 {
 const NAME_X: f32 = X0 + 54.0; // the name column of a row
 const DESC_X: f32 = X0 + 232.0; // the short description column
 
-/// Settings gear after the name of the plugin that has settings (topbar): (plugin index, box).
-pub(crate) fn gear_box(w: f32) -> Option<(usize, Box4)> {
-    let (k, i) = ready().enumerate().find(|&(_, i)| PLUGINS[i].settings)?;
-    let r = row_box(k, w);
-    Some((i, [DESC_X - 30.0, r[1] + 5.0, DESC_X - 6.0, r[3] - 5.0]))
+/// Settings gear after the name of a plugin that has settings; `r` is its row.
+fn gear_box(r: Box4) -> Box4 {
+    [DESC_X - 30.0, r[1] + 5.0, DESC_X - 6.0, r[3] - 5.0]
 }
 
 /// "Select all / none" at the right end of the components caption.
@@ -576,7 +575,6 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(t!("Только по вашему выбору", "Only when you choose", ja: "選択したときのみ", pt: "Somente quando você escolher", zh: "仅在手动选择时", es: "Solo si tú lo eliges", de: "Nur nach Ihrer Wahl", fr: "Uniquement sur demande", tr: "Yalnızca sen seçersen", tw: "僅於手動選取時"), [X0, EXTRA_SEC_Y, X1, EXTRA_SEC_Y + 22.0], 12.0, 400, lerp(DIM, BG, 0.3), DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             }
             let (to_rm, to_add) = diff();
-            let gear = gear_box(w);
             for (k, i) in rows().enumerate() {
                 let p = &PLUGINS[i];
                 let r = row_box(k, w);
@@ -590,8 +588,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 check(&ui, [X0 + 8.0, mid - 9.0, X0 + 26.0, mid + 9.0], on, if upd { !can } else { locked(i) });
                 ui.text_in(p.glyph, [X0 + 32.0, mid - 10.0, X0 + 50.0, mid + 10.0], 14.0, 400, tile_color(p.name), DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
                 ui.text(p.name, [NAME_X, r[1], DESC_X - 34.0, r[3]], 13.5, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-                if let Some((_, gb)) = gear.filter(|&(gi, _)| gi == i) {
-                    ui.text_in("\u{E713}", gb, 14.0, 400, if hot(ID_GEAR) { TEXT } else { DIM }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
+                if p.settings {
+                    ui.text_in("\u{E713}", gear_box(r), 14.0, 400, if hot(ID_GEAR + i) { TEXT } else { DIM }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
                 }
                 let installed = INSTALLED[i].load(Relaxed);
                 let status = if upd {
@@ -617,13 +615,13 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                     ui.text(st, [right - sw - 2.0, r[1], right, r[3]], 12.0, 400, c, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
                     right -= sw + 14.0;
                 }
-                let desc = p.desc.get();
+                let desc = kept_text(p.name).unwrap_or(p.desc.get());
                 let short = desc.split(". ").next().unwrap_or(desc).trim_end_matches('.');
                 ui.text(short, [DESC_X, r[1], right, r[3]], 12.0, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             }
             // the hovered component's full description, else the status line
             match hover.filter(|&h| h >= ID_CHECK).map(|h| h - ID_CHECK) {
-                Some(i) => ui.text(PLUGINS[i].desc.get(), [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS),
+                Some(i) => ui.text(kept_text(PLUGINS[i].name).unwrap_or(PLUGINS[i].desc.get()), [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS),
                 None => note(&ui, t!("Наведите на компонент, чтобы прочитать, что он меняет.", "Point at a component to read what it changes.", ja: "コンポーネントにポインターを合わせると、何が変わるかが表示されます。", pt: "Aponte para um componente para ler o que ele altera.", zh: "将指针移到组件上，即可查看它会更改什么。", es: "Pasa el puntero por un componente para leer qué cambia.", de: "Zeigen Sie auf eine Komponente, um zu lesen, was sie ändert.", fr: "Survolez un composant pour voir les modifications qu’il apporte.", tr: "Neyi değiştirdiğini görmek için bileşenin üzerine gel.", tw: "將游標移至元件上方，即可檢視其變更內容。")),
             }
             button(&ui, back_box(), t!("Назад", "Back", ja: "戻る", pt: "Voltar", zh: "上一步", es: "Atrás", de: "Zurück", fr: "Retour", tr: "Geri", tw: "上一步", ko: "뒤로"), 1, hot(ID_BACK));
@@ -744,26 +742,36 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         button(&ui, okb, &ok_label, if danger { 2 } else { 0 }, hot(ID_OK));
     }
 
-    // settings panel of a plugin (topbar: OneDrive switch, which shell)
+    // settings panel of a plugin (topbar: OneDrive switch, which shell; rust-search: keep Windows' own)
     if let Some(i) = SETTINGS.get() {
         ui.shape([0.0, 0.0, w, WIN_H + 1.0], 0.0, argb(0, 160));
         let (d, _, closeb) = dialog_boxes(w);
         ui.round(d, 4.0, PANEL, BORDER);
         ui.shape([d[0], d[1], d[2], d[1] + 3.0], 0.0, argb(ACCENT, 255));
         ui.text(&tf!("Настройки {}", "{} settings", ja: "{} の設定", pt: "Configurações de {}", zh: "{} 设置", es: "Configuración de {}", de: "{}-Einstellungen", fr: "Paramètres de {}", tr: "{} ayarları", tw: "{} 設定", PLUGINS[i].name), [d[0] + 24.0, d[1] + 22.0, d[2] - 24.0, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        let group = [d[0] + 24.0, d[1] + 72.0, d[2] - 24.0, d[1] + 72.0 + 128.0];
+        let search = PLUGINS[i].name == "rust-search";
+        let group = [d[0] + 24.0, d[1] + 72.0, d[2] - 24.0, d[1] + 72.0 + if search { 64.0 } else { 128.0 }];
         let inner = rgb(56, 56, 56);
         ui.round(group, 3.0, inner, inner);
-        ui.shape([group[0] + 16.0, group[1] + 64.0, group[2], group[1] + 64.0 + hair], 0.0, argb(rgb(72, 72, 74), 255));
-        let rows = [
+        if !search {
+            ui.shape([group[0] + 16.0, group[1] + 64.0, group[2], group[1] + 64.0 + hair], 0.0, argb(rgb(72, 72, 74), 255));
+        }
+        let rows = if search { vec![
+            (t!("Оставить поиск Windows включённым", "Keep Windows Search on", ja: "Windows 検索を有効のままにする", pt: "Manter a pesquisa do Windows ativa", zh: "保持 Windows 搜索启用", es: "Mantener activa la búsqueda de Windows", de: "Windows-Suche eingeschaltet lassen", fr: "Garder la recherche Windows active", tr: "Windows aramasını açık tut", tw: "保持 Windows 搜尋啟用", ko: "Windows 검색을 켜 둔 채로 사용"), t!("Работает рядом с поиском WinRust, а не заменяется им", "It works next to WinRust's search instead of being replaced", ja: "置き換えずに、WinRust の検索と並べて使えます", pt: "Funciona ao lado da pesquisa da WinRust em vez de ser substituída", zh: "与 WinRust 搜索并存，而不是被取代", es: "Funciona junto a la búsqueda de WinRust en vez de ser reemplazada", de: "Sie läuft neben der WinRust-Suche, statt ersetzt zu werden", fr: "Elle fonctionne à côté de celle de WinRust au lieu d’être remplacée", tr: "WinRust aramasının yerine geçmesi yerine onunla birlikte çalışır", tw: "與 WinRust 搜尋並存，而不是被取代", ko: "WinRust 검색으로 바뀌지 않고 함께 작동합니다"), keep_windows_search(), switch_box(w)),
+        ] } else { vec![
             (t!("Скрыть значок OneDrive", "Hide the OneDrive icon", ja: "OneDrive アイコンを隠す", pt: "Ocultar o ícone do OneDrive", zh: "隐藏 OneDrive 图标", es: "Ocultar el ícono de OneDrive", de: "OneDrive-Symbol ausblenden", fr: "Masquer l’icône OneDrive", tr: "OneDrive simgesini gizle", tw: "隱藏 OneDrive 圖示"), t!("Синхронизация продолжает работать", "Sync keeps working", ja: "同期は引き続き動作します", pt: "A sincronização continua funcionando", zh: "同步功能仍可正常使用", es: "La sincronización sigue funcionando", de: "Die Synchronisierung läuft weiter", fr: "La synchronisation continue de fonctionner", tr: "Eşitleme çalışmaya devam eder", tw: "同步處理功能仍可正常運作"), od_hidden(), switch_box(w)),
             (t!("Заменить Проводник", "Replace Explorer", ja: "エクスプローラーを置き換える", pt: "Substituir o Explorer", zh: "替换资源管理器", es: "Reemplazar el Explorador", de: "Explorer ersetzen", fr: "Remplacer l’Explorateur", tr: "Explorer'ın yerini al", tw: "替換檔案總管"), t!("Оболочкой становится rust-explorer", "rust-explorer becomes the shell", ja: "rust-explorer がシェルになります", pt: "O rust-explorer passa a ser o shell", zh: "rust-explorer 将成为外壳", es: "rust-explorer pasa a ser el shell", de: "rust-explorer wird zur Shell", fr: "rust-explorer devient l’environnement de bureau", tr: "rust-explorer sistem kabuğu olur", tw: "rust-explorer 將成為系統殼層"), explorer_idx().is_some_and(|e| SELECTED[e].load(Relaxed)), shell_switch_box(w)),
-        ];
+        ] };
         for (k, (name, note, on, sw)) in rows.into_iter().enumerate() {
             let t = group[1] + k as f32 * 64.0;
             ui.text(name, [group[0] + 16.0, t + 12.0, sw[0] - 12.0, t + 32.0], 14.0, 500, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             ui.text(note, [group[0] + 16.0, t + 32.0, sw[0] - 12.0, t + 52.0], 12.0, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-            switch(&ui, sw, on, false);
+            switch(&ui, sw, on, BUSY.load(Relaxed));
+        }
+        // the switch of rust-search changes Windows at once, and that can fail
+        let (m, ok) = MSG.lock().unwrap().clone();
+        if search && !ok {
+            ui.text(&m, [group[0], group[3] + 14.0, group[2], closeb[1] - 14.0], 12.0, 400, BAD, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
         }
         button(&ui, closeb, t!("Готово", "Done", ja: "完了", pt: "Concluído", zh: "完成", es: "Listo", de: "Fertig", fr: "Terminé", tr: "Tamamlandı", tw: "完成"), 0, hot(ID_CANCEL));
     }
@@ -804,7 +812,8 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
     let inside = |b: Box4| x >= b[0] * s && x <= b[2] * s && y >= b[1] * s && y <= b[3] * s;
     if SETTINGS.get().is_some() {
         let (_, _, closeb) = dialog_boxes(w);
-        return if inside(switch_box(w)) { Some(ID_SWITCH) } else if inside(shell_switch_box(w)) { Some(ID_SHELL) } else if inside(closeb) { Some(ID_CANCEL) } else { None };
+        let search = SETTINGS.get().is_some_and(|i| PLUGINS[i].name == "rust-search");
+        return if inside(switch_box(w)) { Some(if search { ID_KEEP_WS } else { ID_SWITCH }) } else if !search && inside(shell_switch_box(w)) { Some(ID_SHELL) } else if inside(closeb) { Some(ID_CANCEL) } else { None };
     }
     if DIALOG.with_borrow(|d| d.is_some()) {
         let (_, cancel, ok) = dialog_boxes(w);
@@ -839,8 +848,8 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             inside(primary_box()).then_some(ID_MAIN)
         }
         1 => {
-            if gear_box(w).is_some_and(|(_, b)| inside(b)) {
-                return Some(ID_GEAR);
+            if let Some((_, i)) = rows().enumerate().find(|&(k, i)| PLUGINS[i].settings && inside(gear_box(row_box(k, w)))) {
+                return Some(ID_GEAR + i);
             }
             if inside(all_box(w)) {
                 return Some(ID_ALL);
@@ -993,12 +1002,30 @@ pub(crate) unsafe fn close_dialog(hwnd: HWND, run: bool) {
     }
 }
 
+/// Services and the registry take a second or two: not on the window's thread.
+fn switch_windows_search(hwnd: HWND) {
+    if BUSY.swap(true, Relaxed) {
+        return;
+    }
+    let h = hwnd as isize;
+    std::thread::spawn(move || {
+        *MSG.lock().unwrap() = match set_keep_windows_search(!keep_windows_search()) {
+            Ok(()) => (String::new(), true),
+            Err(e) => (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false),
+        };
+        BUSY.store(false, Relaxed);
+        unsafe { InvalidateRect(h as HWND, null(), 0) };
+    });
+}
+
 pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
     if SETTINGS.get().is_some() {
         if id == ID_SWITCH {
             if let Err(e) = set_od_hidden(!od_hidden()) {
                 *MSG.lock().unwrap() = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false);
             }
+        } else if id == ID_KEEP_WS {
+            switch_windows_search(hwnd);
         } else if id == ID_SHELL {
             if let Some(e) = explorer_idx() {
                 let on = !SELECTED[e].fetch_xor(true, Relaxed);
@@ -1078,8 +1105,9 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             HOVER.set(None);
             repaint();
         }
-        (1, ID_GEAR) => {
-            SETTINGS.set(PLUGINS.iter().position(|p| p.settings));
+        (1, ID_GEAR..ID_CHECK) => {
+            MSG.lock().unwrap().0.clear();
+            SETTINGS.set(Some(id - ID_GEAR));
             HOVER.set(None);
             repaint();
         }

@@ -67,12 +67,20 @@ impl Journal {
         run("sc.exe", &["config", name, "start=", mode])
     }
 
-    /// Puts everything back, newest first. The journal is deleted only when every entry was restored, so a retry can finish.
-    pub(crate) fn undo(&self) -> Result<(), String> {
+    /// Puts everything back, newest first, and empties the journal, for a plugin that stays installed. The empty file stays: a
+    /// missing one would be taken for an install from before the journal. Nothing is forgotten until every entry was restored,
+    /// so a retry can finish.
+    pub(crate) fn give_back(&self) -> Result<(), String> {
         let errs: Vec<String> = self.entries()?.iter().rev().filter_map(|e| restore(e).err()).collect();
         if !errs.is_empty() {
             return Err(errs.join("; "));
         }
+        fs::write(&self.0, "").map_err(|e| format!("{}: {e}", self.0.display()))
+    }
+
+    /// `give_back` for an uninstall: the journal goes too.
+    pub(crate) fn undo(&self) -> Result<(), String> {
+        self.give_back()?;
         let _ = fs::remove_file(&self.0);
         let _ = fs::remove_dir(self.0.parent().unwrap()); // only when empty
         Ok(())
