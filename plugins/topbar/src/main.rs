@@ -201,6 +201,7 @@ const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our powe
 const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait in notif::FRESH
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const LANG_TIMER: usize = 10; // 9 is the charging animation
+const DISPLAY_TIMER: usize = 11; // the screens have been still for a moment after a display change
 const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
@@ -819,6 +820,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             refresh_lang();
         }
         WM_TIMER if wp == LANG_TIMER => refresh_lang(),
+        WM_TIMER if wp == DISPLAY_TIMER => display_settled(hwnd),
         LANG_READY => lang_ready(hwnd),
         WM_TIMER if wp == 9 => _ = InvalidateRect(hwnd, null(), 0), // the next charging bar
         WM_TIMER if wp == 4 => {
@@ -993,11 +995,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 place(hwnd);
             }
         }
-        WM_DISPLAYCHANGE => {
-            reset_drift_gate();
-            DISPLAY_AT.set(now_ms());
-            place(hwnd);
-        }
+        WM_DISPLAYCHANGE => display_changed(hwnd),
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }
