@@ -1,0 +1,29 @@
+# A pushed version tag (v0.8.4-rt.1) becomes a draft release: the tested installer and its SHA-256. A person publishes it.
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build all (plugins, payload, installer)
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+      - name: Clippy and tests
+        run: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
+      - name: Installer and checksum
+        run: |
+          Copy-Item target\release\plugin-launcher.exe rust-taskbar-win11.exe
+          $hash = (Get-FileHash rust-taskbar-win11.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  rust-taskbar-win11.exe" | Set-Content SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create $env:TAG rust-taskbar-win11.exe SHA256SUMS.txt --draft --verify-tag --title "Rust Taskbar for Windows 11 $env:TAG" --generate-notes
